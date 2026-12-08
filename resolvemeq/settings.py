@@ -81,9 +81,18 @@ if ENABLE_FIELD_ENCRYPTION:
 
 raw_hosts = os.getenv("ALLOWED_HOSTS", "localhost,127.0.0.1")
 if raw_hosts == "*":
+    if not DEBUG:
+        raise ImproperlyConfigured(
+            "ALLOWED_HOSTS=* is not permitted when DEBUG is False. "
+            "Set an explicit comma-separated host list."
+        )
     ALLOWED_HOSTS = ["*"]
 else:
-    ALLOWED_HOSTS = [h.strip() for h in raw_hosts.split(",")]
+    ALLOWED_HOSTS = [h.strip() for h in raw_hosts.split(",") if h.strip()]
+    if not DEBUG and not ALLOWED_HOSTS:
+        raise ImproperlyConfigured(
+            "ALLOWED_HOSTS must be set to an explicit host list when DEBUG is False."
+        )
 FRONTEND_URL = os.getenv("FRONTEND_URL", "https://app.resolvemeq.net").rstrip("/")
 # Silence repeating DisallowedHost emails (scanner noise) while keeping real error emails.
 # Django will only email when ADMINS is configured and DEBUG=False.
