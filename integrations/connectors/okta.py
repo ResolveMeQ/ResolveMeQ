@@ -24,7 +24,13 @@ from integrations.connectors.base import (
 logger = logging.getLogger(__name__)
 
 VALID_OKTA_CHECKS = frozenset({"user_exists", "group_member"})
-VALID_OKTA_ACTIONS = frozenset({"deactivate_user", "reset_password", "remove_from_group"})
+VALID_OKTA_ACTIONS = frozenset({
+    "deactivate_user",
+    "reset_password",
+    "remove_from_group",
+    "account_unlock",
+    "mfa_reset",
+})
 
 
 def normalize_okta_domain(raw: str) -> str:
@@ -256,6 +262,24 @@ def remove_from_group(installation, email: str, group_id: str) -> Tuple[bool, st
     return True, f"Okta user {email} removed from group {group_id}.", {"email": email, "user_id": user_id, "group_id": group_id}
 
 
+def account_unlock(installation, email: str) -> Tuple[bool, str, dict]:
+    user = find_user_by_email(installation, email)
+    if not user:
+        return False, f"No Okta user with email {email}.", {"email": email}
+    user_id = user.get("id")
+    okta_api_post(installation, f"/api/v1/users/{user_id}/lifecycle/unlock")
+    return True, f"Okta user {email} unlocked.", {"email": email, "user_id": user_id}
+
+
+def mfa_reset(installation, email: str) -> Tuple[bool, str, dict]:
+    user = find_user_by_email(installation, email)
+    if not user:
+        return False, f"No Okta user with email {email}.", {"email": email}
+    user_id = user.get("id")
+    okta_api_post(installation, f"/api/v1/users/{user_id}/lifecycle/reset_factors")
+    return True, f"Okta MFA factors reset for {email}.", {"email": email, "user_id": user_id}
+
+
 def run_okta_action(installation, action: str, *, email: str, group_id: str = "") -> Tuple[bool, str, dict]:
     action = (action or "").strip()
     if action not in VALID_OKTA_ACTIONS:
@@ -264,4 +288,8 @@ def run_okta_action(installation, action: str, *, email: str, group_id: str = ""
         return deactivate_user(installation, email)
     if action == "reset_password":
         return reset_password(installation, email)
+    if action == "account_unlock":
+        return account_unlock(installation, email)
+    if action == "mfa_reset":
+        return mfa_reset(installation, email)
     return remove_from_group(installation, email, group_id)

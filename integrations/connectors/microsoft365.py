@@ -26,7 +26,14 @@ from integrations.connectors.base import (
 logger = logging.getLogger(__name__)
 
 VALID_MICROSOFT_CHECKS = frozenset({"user_exists", "has_license"})
-VALID_MICROSOFT_ACTIONS = frozenset({"deactivate_user", "reset_password", "remove_from_group", "revoke_license"})
+VALID_MICROSOFT_ACTIONS = frozenset({
+    "deactivate_user",
+    "reset_password",
+    "remove_from_group",
+    "revoke_license",
+    "account_unlock",
+    "mfa_reset",
+})
 
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 
@@ -290,6 +297,35 @@ def revoke_license(installation, email: str, sku_id: str) -> Tuple[bool, str, di
     }
 
 
+def account_unlock(installation, email: str) -> Tuple[bool, str, dict]:
+    user = find_user_by_email(installation, email)
+    if not user:
+        return False, f"No Microsoft 365 user with email {email}.", {"email": email}
+    user_id = user.get("id")
+    graph_api_patch(installation, f"/users/{user_id}", {"accountEnabled": True})
+    return True, f"Microsoft 365 user {email} account enabled (unlock).", {
+        "email": email,
+        "user_id": user_id,
+    }
+
+
+def mfa_reset(installation, email: str) -> Tuple[bool, str, dict]:
+    """
+    Revoke sign-in sessions. Full auth-method deletion requires broader Graph
+    permissions and is not claimed here unless those scopes are present.
+    """
+    user = find_user_by_email(installation, email)
+    if not user:
+        return False, f"No Microsoft 365 user with email {email}.", {"email": email}
+    user_id = user.get("id")
+    graph_api_post(installation, f"/users/{user_id}/revokeSignInSessions", {})
+    return True, f"Sign-in sessions revoked for Microsoft 365 user {email}.", {
+        "email": email,
+        "user_id": user_id,
+        "note": "Session revocation only; auth-method removal needs additional Graph scopes.",
+    }
+
+
 def run_microsoft_action(
     installation,
     action: str,
@@ -307,4 +343,8 @@ def run_microsoft_action(
         return reset_password(installation, email)
     if action == "remove_from_group":
         return remove_from_group(installation, email, group_id)
+    if action == "account_unlock":
+        return account_unlock(installation, email)
+    if action == "mfa_reset":
+        return mfa_reset(installation, email)
     return revoke_license(installation, email, sku_id)

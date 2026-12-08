@@ -285,11 +285,11 @@ def rerun_auto_check(request, workflow_id, step_id):
 @permission_classes([IsAuthenticated])
 def execute_auto_action(request, workflow_id, step_id):
     """
-    Execute a directory write action (deactivate user, reset password, remove
-    from group, revoke license) for an active auto_action step. Never fires on
-    its own -- requires an explicit confirm=true in the request body on top of
-    the normal step-claim permission check, so this can't be triggered by
-    accident even by someone with API access.
+    Execute a directory write action for an active auto_action step.
+
+    Gated by policies (Phase 3): supervised mode needs confirm=true and passed
+    identity verification evidence; autonomous mode still requires verification
+    and respects kill switches / rate limits. The AI agent cannot bypass this.
     """
     workflow = get_object_or_404(Workflow, pk=workflow_id)
     if not user_can_access_workflow(request.user, workflow):
@@ -305,7 +305,15 @@ def execute_auto_action(request, workflow_id, step_id):
     if not request.data.get("confirm"):
         return Response({"error": "This action must be explicitly confirmed (confirm: true)."}, status=400)
 
-    passed, message, generated_password = run_auto_action(step, workflow, user=request.user)
+    # Reject agent-forged autonomous_intent from untrusted clients.
+    autonomous_intent = False
+    passed, message, generated_password = run_auto_action(
+        step,
+        workflow,
+        user=request.user,
+        confirm=True,
+        autonomous_intent=autonomous_intent,
+    )
     if passed:
         step.status = "done"
         step.completed_at = timezone.now()
