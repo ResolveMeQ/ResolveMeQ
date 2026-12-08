@@ -23,11 +23,62 @@ from rest_framework.response import Response
 
 from base.models import Team
 from integrations import teams_bot
+from integrations.channel_authorization import (
+    authorize_or_deny,
+    find_linked_teams_user,
+)
 from integrations.models import TeamsInstallation, TeamsLinkCode
 
 logger = logging.getLogger(__name__)
 
 LINK_CODE_TTL_MINUTES = 15
+
+
+def _installation_for_route_strict(route: dict):
+    """
+    Resolve the Teams installation for authz. Requires an explicit teams_team_id —
+    never falls back to "latest install" (that would cross client boundaries).
+    """
+    tenant_id = (route.get("tenant_id") or "").strip()
+    teams_team_id = (route.get("teams_team_id") or "").strip()
+    if not tenant_id or not teams_team_id:
+        return None
+    return (
+        TeamsInstallation.objects.filter(
+            tenant_id=tenant_id,
+            teams_team_id=teams_team_id,
+            is_active=True,
+        )
+        .exclude(resolvemeq_team=None)
+        .select_related("resolvemeq_team")
+        .order_by("-updated_at")
+        .first()
+    )
+
+
+def _teams_authorize_ticket_action(*, action: str, ticket_id, route: dict):
+    """Authorize using linked AAD user + strict installation team. Never creates users."""
+    actor = find_linked_teams_user(route.get("aad_object_id") or "")
+    inst = _installation_for_route_strict(route)
+    team = inst.resolvemeq_team if inst else None
+    return authorize_or_deny(
+        channel="teams",
+        action=action,
+        ticket_id=ticket_id,
+        actor=actor,
+        installation_team=team,
+    )
+
+
+def _teams_deny_message(route: dict, *, ticket_id, reason: str) -> HttpResponse:
+    _send_raw(
+        route["service_url"],
+        route["conversation_id"],
+        _text_activity(
+            f"You are not authorized to perform this action on Ticket #{ticket_id}."
+        ),
+    )
+    return HttpResponse(status=200)
 
 
 # ---------------------------------------------------------------------------
@@ -709,14 +760,11 @@ def _submit_ticket_creation(route: dict, value: dict):
 
 
 def _action_resolve_ticket(route: dict, value: dict):
-    from tickets.models import Ticket
-
     ticket_id = value.get("ticket_id")
-    try:
-        ticket = Ticket.objects.get(ticket_id=ticket_id)
-    except Ticket.DoesNotExist:
-        _send_raw(route["service_url"], route["conversation_id"], _text_activity(f"❌ Ticket #{ticket_id} not found."))
-        return HttpResponse(status=200)
+    authz = _teams_authorize_ticket_action(action="resolve", ticket_id=ticket_id, route=route)
+    if not authz.allowed or authz.ticket is None:
+        return _teams_deny_message(route, ticket_id=ticket_id, reason=authz.reason)
+    ticket = authz.ticket
     ticket.status = "resolved"
     ticket.save(update_fields=["status", "updated_at"])
     actions = [
@@ -730,6 +778,9 @@ def _action_resolve_ticket(route: dict, value: dict):
 
 def _action_send_clarify_card(route: dict, value: dict):
     ticket_id = value.get("ticket_id")
+    authz = _teams_authorize_ticket_action(action="clarify", ticket_id=ticket_id, route=route)
+    if not authz.allowed:
+        return _teams_deny_message(route, ticket_id=ticket_id, reason=authz.reason)
     body = [
         _tb("Provide More Info", weight="Bolder"),
         {"type": "Input.Text", "id": "description", "label": "Description (required)", "isMultiline": True, "isRequired": True},
@@ -741,16 +792,15 @@ def _action_send_clarify_card(route: dict, value: dict):
 
 
 def _action_clarify_submit(route: dict, value: dict):
-    from tickets.models import Ticket, TicketInteraction
+    from tickets.models import TicketInteraction
 
     ticket_id = value.get("ticket_id")
     description = (value.get("description") or "").strip()
     issue_type = (value.get("issue_type") or "").strip()
-    try:
-        ticket = Ticket.objects.get(ticket_id=ticket_id)
-    except Ticket.DoesNotExist:
-        _send_raw(route["service_url"], route["conversation_id"], _text_activity(f"❌ Ticket #{ticket_id} not found."))
-        return HttpResponse(status=200)
+    authz = _teams_authorize_ticket_action(action="clarify", ticket_id=ticket_id, route=route)
+    if not authz.allowed or authz.ticket is None:
+        return _teams_deny_message(route, ticket_id=ticket_id, reason=authz.reason)
+    ticket = authz.ticket
     ticket.description = description
     ticket.issue_type = issue_type
     if (ticket.status or "").lower() == "pending_clarification":
@@ -770,12 +820,14 @@ def _action_clarify_submit(route: dict, value: dict):
 
 
 def _action_escalate_ticket(route: dict, value: dict):
-    from tickets.models import Ticket
     from tickets.tasks import handle_escalate
 
     ticket_id = value.get("ticket_id")
+    authz = _teams_authorize_ticket_action(action="escalate", ticket_id=ticket_id, route=route)
+    if not authz.allowed or authz.ticket is None:
+        return _teams_deny_message(route, ticket_id=ticket_id, reason=authz.reason)
+    ticket = authz.ticket
     try:
-        ticket = Ticket.objects.get(ticket_id=ticket_id)
         if (ticket.status or "").lower() == "escalated":
             msg = f"Ticket #{ticket_id} is already escalated."
         else:
@@ -784,8 +836,6 @@ def _action_escalate_ticket(route: dict, value: dict):
                 "reason": "Requested human help",
             })
             msg = f"🚨 Ticket #{ticket_id} has been escalated. An IT admin will review it shortly."
-    except Ticket.DoesNotExist:
-        msg = f"❌ Ticket #{ticket_id} not found."
     except Exception as exc:
         logger.exception("Teams escalate failed for ticket %s", ticket_id)
         msg = f"Could not escalate Ticket #{ticket_id}: {exc}"
@@ -795,6 +845,9 @@ def _action_escalate_ticket(route: dict, value: dict):
 
 def _action_send_feedback_card(route: dict, value: dict):
     ticket_id = value.get("ticket_id")
+    authz = _teams_authorize_ticket_action(action="feedback", ticket_id=ticket_id, route=route)
+    if not authz.allowed:
+        return _teams_deny_message(route, ticket_id=ticket_id, reason=authz.reason)
     body = [
         _tb("Provide Feedback", weight="Bolder"),
         {"type": "Input.Text", "id": "feedback_text", "label": "Your Feedback (required)", "isMultiline": True, "isRequired": True},
@@ -805,28 +858,33 @@ def _action_send_feedback_card(route: dict, value: dict):
 
 
 def _action_feedback_submit(route: dict, value: dict):
-    from tickets.models import Ticket, TicketInteraction
+    from tickets.models import TicketInteraction
 
     ticket_id = value.get("ticket_id")
     feedback = (value.get("feedback_text") or "").strip()
-    try:
-        ticket = Ticket.objects.get(ticket_id=ticket_id)
-        TicketInteraction.objects.create(
-            ticket=ticket, user=ticket.user, interaction_type="feedback", content=f"User feedback: {feedback}",
-        )
-    except Ticket.DoesNotExist:
-        pass
+    authz = _teams_authorize_ticket_action(action="feedback", ticket_id=ticket_id, route=route)
+    if not authz.allowed or authz.ticket is None:
+        return _teams_deny_message(route, ticket_id=ticket_id, reason=authz.reason)
+    TicketInteraction.objects.create(
+        ticket=authz.ticket,
+        user=authz.ticket.user,
+        interaction_type="feedback",
+        content=f"User feedback: {feedback}",
+    )
     _send_raw(route["service_url"], route["conversation_id"], _text_activity("Thank you for your feedback! Our IT team will review it shortly."))
     return HttpResponse(status=200)
 
 
 def _action_feedback_quick(route: dict, value: dict, action: str):
-    from tickets.models import Ticket, TicketInteraction
+    from tickets.models import TicketInteraction
 
     ticket_id = value.get("ticket_id")
     feedback = "helpful" if action == "feedback_positive" else "not helpful"
+    authz = _teams_authorize_ticket_action(action="feedback", ticket_id=ticket_id, route=route)
+    if not authz.allowed or authz.ticket is None:
+        return _teams_deny_message(route, ticket_id=ticket_id, reason=authz.reason)
     try:
-        ticket = Ticket.objects.get(ticket_id=ticket_id)
+        ticket = authz.ticket
         TicketInteraction.objects.create(
             ticket=ticket, user=ticket.user, interaction_type="feedback", content=f"User marked agent response as: {feedback}",
         )
@@ -838,44 +896,44 @@ def _action_feedback_quick(route: dict, value: dict, action: str):
 
 
 def _action_confirm_resolution(route: dict, value: dict):
-    from tickets.models import Ticket, TicketInteraction
+    from tickets.models import TicketInteraction
 
     ticket_id = value.get("ticket_id")
-    try:
-        ticket = Ticket.objects.get(ticket_id=ticket_id)
-        if (ticket.status or "").lower() != "resolved":
-            ticket.status = "resolved"
-            ticket.save(update_fields=["status", "updated_at"])
-            ticket.sync_to_knowledge_base()
-        TicketInteraction.objects.create(
-            ticket=ticket, user=ticket.user, interaction_type="feedback", content="User confirmed auto-resolution via Teams.",
-        )
-        msg = f"✅ Thanks for confirming Ticket #{ticket_id} is resolved."
-    except Ticket.DoesNotExist:
-        msg = f"❌ Ticket #{ticket_id} not found."
+    authz = _teams_authorize_ticket_action(action="confirm_resolution", ticket_id=ticket_id, route=route)
+    if not authz.allowed or authz.ticket is None:
+        return _teams_deny_message(route, ticket_id=ticket_id, reason=authz.reason)
+    ticket = authz.ticket
+    if (ticket.status or "").lower() != "resolved":
+        ticket.status = "resolved"
+        ticket.save(update_fields=["status", "updated_at"])
+        ticket.sync_to_knowledge_base()
+    TicketInteraction.objects.create(
+        ticket=ticket, user=ticket.user, interaction_type="feedback", content="User confirmed auto-resolution via Teams.",
+    )
+    msg = f"✅ Thanks for confirming Ticket #{ticket_id} is resolved."
     _send_raw(route["service_url"], route["conversation_id"], _text_activity(msg))
     return HttpResponse(status=200)
 
 
 def _action_reopen_ticket(route: dict, value: dict):
-    from tickets.models import Ticket, TicketInteraction
+    from tickets.models import TicketInteraction
     from tickets.tasks import handle_escalate
 
     ticket_id = value.get("ticket_id")
-    try:
-        ticket = Ticket.objects.get(ticket_id=ticket_id)
-        ticket.status = "open"
-        ticket.save(update_fields=["status", "updated_at"])
-        TicketInteraction.objects.create(
-            ticket=ticket, user=ticket.user, interaction_type="user_message", content="User reported the issue is still occurring via Teams.",
-        )
-        handle_escalate(ticket, {
-            "escalation_reason": "User reported issue persists after auto-resolution.",
-            "reason": "Requested human help",
-            "priority": "high",
-        })
-        msg = f"🚨 Ticket #{ticket_id} reopened and escalated for human review."
-    except Ticket.DoesNotExist:
-        msg = f"❌ Ticket #{ticket_id} not found."
+    authz = _teams_authorize_ticket_action(action="reopen", ticket_id=ticket_id, route=route)
+    if not authz.allowed or authz.ticket is None:
+        return _teams_deny_message(route, ticket_id=ticket_id, reason=authz.reason)
+    ticket = authz.ticket
+    ticket.status = "open"
+    ticket.save(update_fields=["status", "updated_at"])
+    TicketInteraction.objects.create(
+        ticket=ticket, user=ticket.user, interaction_type="user_message", content="User reported the issue is still occurring via Teams.",
+    )
+    handle_escalate(ticket, {
+        "escalation_reason": "User reported issue persists after auto-resolution.",
+        "reason": "Requested human help",
+        "priority": "high",
+    })
+    msg = f"🚨 Ticket #{ticket_id} reopened and escalated for human review."
     _send_raw(route["service_url"], route["conversation_id"], _text_activity(msg))
     return HttpResponse(status=200)

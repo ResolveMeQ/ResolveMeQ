@@ -29,9 +29,59 @@ from rest_framework.response import Response
 from base.models import Team, User
 
 from integrations import slack_installation as slack_inst
+from integrations.channel_authorization import (
+    authorize_or_deny,
+    find_linked_slack_user,
+)
 from integrations.models import SlackToken
 
 logger = logging.getLogger(__name__)
+
+
+def _slack_installation_team(installation):
+    """Return the linked ResolveMeQ team, or None if the install is unlinked."""
+    if not installation:
+        return None
+    return installation.resolvemeq_team
+
+
+def _slack_authorize_ticket_action(*, action: str, ticket_id, slack_user_id, installation):
+    """
+    Resolve linked actor + installation team and authorize. Never creates users.
+    Returns ChannelAuthzResult (ticket attached when allowed / when found for deny context).
+    """
+    actor = find_linked_slack_user(slack_user_id)
+    team = _slack_installation_team(installation)
+    return authorize_or_deny(
+        channel="slack",
+        action=action,
+        ticket_id=ticket_id,
+        actor=actor,
+        installation_team=team,
+    )
+
+
+def _slack_deny_response(response_url, *, ticket_id, reason: str):
+    """Ephemeral-style ack for unauthorized Slack interactive actions."""
+    if not response_url:
+        return
+    try:
+        requests.post(
+            response_url,
+            json={
+                "replace_original": False,
+                "text": (
+                    f"You are not authorized to perform this action on Ticket #{ticket_id}."
+                ),
+            },
+            timeout=10,
+        )
+    except Exception:
+        logger.warning(
+            "Failed to notify Slack user of denied action ticket_id=%s reason=%s",
+            ticket_id,
+            reason,
+        )
 
 
 @api_view(["GET"])
@@ -354,38 +404,30 @@ def _slack_modal_payload_view_submission(payload):
         user_id = payload["user"]["id"]
         slack_team_id = _slack_team_id_from_payload(payload)
         inst = slack_inst.get_installation_for_slack_team(slack_team_id)
-        from tickets.models import Ticket, TicketInteraction
+        from tickets.models import TicketInteraction
 
         ticket_id_raw = (payload.get("view", {}).get("private_metadata") or "").strip()
-        ticket = None
-        if ticket_id_raw:
-            qs = Ticket.objects.filter(ticket_id=ticket_id_raw)
-            if inst and inst.resolvemeq_team_id:
-                qs = qs.filter(team_id=inst.resolvemeq_team_id)
-            ticket = qs.select_related("user").first()
-            if ticket:
-                reporter_slack = slack_inst.slack_dm_channel_for_user(ticket.user)
-                if reporter_slack and reporter_slack.upper() != user_id.upper():
-                    ticket = None
-        if ticket is None:
-            qs = Ticket.objects.filter(
-                user__username=user_id,
-                status__in=["new", "open", "in_progress", "in-progress", "pending_clarification"],
-            )
-            if inst and inst.resolvemeq_team_id:
-                qs = qs.filter(team_id=inst.resolvemeq_team_id)
-            ticket = qs.order_by("-created_at").first()
-        if not ticket:
+        authz = _slack_authorize_ticket_action(
+            action="clarify",
+            ticket_id=ticket_id_raw,
+            slack_user_id=user_id,
+            installation=inst,
+        )
+        if not authz.allowed or authz.ticket is None:
             if inst:
                 slack_inst.slack_api_post(
                     inst,
                     "chat.postMessage",
                     {
                         "channel": user_id,
-                        "text": "Sorry, we couldn't find your ticket to clarify. Please try again or contact IT.",
+                        "text": (
+                            "You are not authorized to clarify that ticket, "
+                            "or it could not be found."
+                        ),
                     },
                 )
             return JsonResponse({"response_action": "clear"})
+        ticket = authz.ticket
         try:
             ticket.description = description
             ticket.issue_type = issue_type
@@ -462,12 +504,20 @@ def _slack_modal_payload_view_submission(payload):
         user_id = payload["user"]["id"]
         slack_team_id = _slack_team_id_from_payload(payload)
         inst = slack_inst.get_installation_for_slack_team(slack_team_id)
-        from tickets.models import Ticket, TicketInteraction
+        from tickets.models import TicketInteraction
+
+        authz = _slack_authorize_ticket_action(
+            action="feedback",
+            ticket_id=ticket_id,
+            slack_user_id=user_id,
+            installation=inst,
+        )
+        if not authz.allowed or authz.ticket is None:
+            return JsonResponse({"response_action": "clear"})
         try:
-            ticket = Ticket.objects.get(ticket_id=ticket_id)
             TicketInteraction.objects.create(
-                ticket=ticket,
-                user=ticket.user,
+                ticket=authz.ticket,
+                user=authz.ticket.user,
                 interaction_type="feedback",
                 content=f"User feedback: {feedback}",
             )
@@ -701,26 +751,27 @@ class SlackInteractiveActionView(View):
                 # Handle "Ask Again"
                 if action_id == "ask_again" and value.startswith("ask_again_"):
                     ticket_id = value.replace("ask_again_", "")
-                    from tickets.tasks import process_ticket_with_agent
-                    from tickets.models import Ticket as TicketModel
-
-                    t = (
-                        TicketModel.objects.select_related("team")
-                        .filter(ticket_id=ticket_id)
-                        .first()
+                    authz = _slack_authorize_ticket_action(
+                        action="ask_again",
+                        ticket_id=ticket_id,
+                        slack_user_id=user_id,
+                        installation=inst_workspace,
                     )
-                    inst_act = slack_inst.get_installation_for_ticket(t) if t else inst_workspace
-                    if inst_act:
+                    if not authz.allowed:
+                        _slack_deny_response(response_url, ticket_id=ticket_id, reason=authz.reason)
+                        return HttpResponse()
+                    from tickets.tasks import process_ticket_with_agent
+
+                    if inst_workspace:
                         progress_msg = {
                             "channel": user_id,
                             "text": f"🔄 Working on Ticket #{ticket_id}...",
                             "thread_ts": thread_ts or None,
                         }
-                        resp = slack_inst.slack_api_post(inst_act, "chat.postMessage", progress_msg)
+                        resp = slack_inst.slack_api_post(inst_workspace, "chat.postMessage", progress_msg)
                         if resp and resp.ok:
                             progress_data = resp.json()
                             thread_ts = progress_data.get("ts", thread_ts)
-                    # Pass thread_ts to Celery task
                     process_ticket_with_agent.delay(ticket_id, thread_ts)
                     requests.post(response_url, json={
                         "replace_original": False,
@@ -735,126 +786,141 @@ class SlackInteractiveActionView(View):
                         ticket_id = value[len("resolved_") :]
                     else:
                         ticket_id = value[len("resolve_") :]
-                    from tickets.models import Ticket
-                    try:
-                        ticket = Ticket.objects.get(ticket_id=ticket_id)
-                        ticket.status = "resolved"
-                        ticket.save(update_fields=["status", "updated_at"])
-                        notify_user_ticket_resolved(ticket)
-                        if inst_workspace:
-                            feedback_blocks = [
-                                {
-                                    "type": "section",
-                                    "text": {
-                                        "type": "mrkdwn",
-                                        "text": f"How helpful was the agent's response for Ticket #{ticket_id}?",
+                    authz = _slack_authorize_ticket_action(
+                        action=action_id,
+                        ticket_id=ticket_id,
+                        slack_user_id=user_id,
+                        installation=inst_workspace,
+                    )
+                    if not authz.allowed or authz.ticket is None:
+                        _slack_deny_response(response_url, ticket_id=ticket_id, reason=authz.reason)
+                        return HttpResponse()
+                    ticket = authz.ticket
+                    ticket.status = "resolved"
+                    ticket.save(update_fields=["status", "updated_at"])
+                    notify_user_ticket_resolved(ticket)
+                    if inst_workspace:
+                        feedback_blocks = [
+                            {
+                                "type": "section",
+                                "text": {
+                                    "type": "mrkdwn",
+                                    "text": f"How helpful was the agent's response for Ticket #{ticket_id}?",
+                                },
+                            },
+                            {
+                                "type": "actions",
+                                "elements": [
+                                    {
+                                        "type": "button",
+                                        "text": {"type": "plain_text", "text": "👍 Helpful"},
+                                        "value": f"feedback_positive_{ticket_id}",
+                                        "action_id": "feedback_positive",
                                     },
-                                },
-                                {
-                                    "type": "actions",
-                                    "elements": [
-                                        {
-                                            "type": "button",
-                                            "text": {"type": "plain_text", "text": "👍 Helpful"},
-                                            "value": f"feedback_positive_{ticket_id}",
-                                            "action_id": "feedback_positive",
-                                        },
-                                        {
-                                            "type": "button",
-                                            "text": {"type": "plain_text", "text": "👎 Not Helpful"},
-                                            "value": f"feedback_negative_{ticket_id}",
-                                            "action_id": "feedback_negative",
-                                        },
-                                    ],
-                                },
-                            ]
-                            slack_inst.slack_api_post(
-                                inst_workspace,
-                                "chat.postMessage",
-                                {
-                                    "channel": user_id,
-                                    "blocks": feedback_blocks,
-                                    "text": "Please rate the agent's response.",
-                                },
-                            )
-                        requests.post(response_url, json={
-                            "replace_original": False,
-                            "text": f"✅ Ticket #{ticket_id} marked as resolved."
-                        })
-                    except Ticket.DoesNotExist:
-                        requests.post(response_url, json={
-                            "replace_original": False,
-                            "text": f"❌ Ticket #{ticket_id} not found."
-                        })
+                                    {
+                                        "type": "button",
+                                        "text": {"type": "plain_text", "text": "👎 Not Helpful"},
+                                        "value": f"feedback_negative_{ticket_id}",
+                                        "action_id": "feedback_negative",
+                                    },
+                                ],
+                            },
+                        ]
+                        slack_inst.slack_api_post(
+                            inst_workspace,
+                            "chat.postMessage",
+                            {
+                                "channel": user_id,
+                                "blocks": feedback_blocks,
+                                "text": "Please rate the agent's response.",
+                            },
+                        )
+                    requests.post(response_url, json={
+                        "replace_original": False,
+                        "text": f"✅ Ticket #{ticket_id} marked as resolved."
+                    })
                     return HttpResponse()
                 elif action_id == "confirm_resolution" and value.startswith("confirm_resolved_"):
                     ticket_id = value.replace("confirm_resolved_", "")
-                    from tickets.models import Ticket, TicketInteraction
-                    try:
-                        ticket = Ticket.objects.get(ticket_id=ticket_id)
-                        if (ticket.status or "").lower() != "resolved":
-                            ticket.status = "resolved"
-                            ticket.save(update_fields=["status", "updated_at"])
-                            ticket.sync_to_knowledge_base()
-                        TicketInteraction.objects.create(
-                            ticket=ticket,
-                            user=ticket.user,
-                            interaction_type="feedback",
-                            content="User confirmed auto-resolution via Slack.",
-                        )
-                        requests.post(response_url, json={
-                            "replace_original": False,
-                            "text": f"✅ Thanks for confirming Ticket #{ticket_id} is resolved.",
-                        })
-                    except Ticket.DoesNotExist:
-                        requests.post(response_url, json={
-                            "replace_original": False,
-                            "text": f"❌ Ticket #{ticket_id} not found.",
-                        })
+                    from tickets.models import TicketInteraction
+                    authz = _slack_authorize_ticket_action(
+                        action="confirm_resolution",
+                        ticket_id=ticket_id,
+                        slack_user_id=user_id,
+                        installation=inst_workspace,
+                    )
+                    if not authz.allowed or authz.ticket is None:
+                        _slack_deny_response(response_url, ticket_id=ticket_id, reason=authz.reason)
+                        return HttpResponse()
+                    ticket = authz.ticket
+                    if (ticket.status or "").lower() != "resolved":
+                        ticket.status = "resolved"
+                        ticket.save(update_fields=["status", "updated_at"])
+                        ticket.sync_to_knowledge_base()
+                    TicketInteraction.objects.create(
+                        ticket=ticket,
+                        user=ticket.user,
+                        interaction_type="feedback",
+                        content="User confirmed auto-resolution via Slack.",
+                    )
+                    requests.post(response_url, json={
+                        "replace_original": False,
+                        "text": f"✅ Thanks for confirming Ticket #{ticket_id} is resolved.",
+                    })
                     return HttpResponse()
                 elif action_id == "reopen_ticket" and value.startswith("reopen_"):
                     ticket_id = value.replace("reopen_", "")
-                    from tickets.models import Ticket, TicketInteraction
+                    from tickets.models import TicketInteraction
                     from tickets.tasks import handle_escalate
-                    try:
-                        ticket = Ticket.objects.get(ticket_id=ticket_id)
-                        ticket.status = "open"
-                        ticket.save(update_fields=["status", "updated_at"])
-                        TicketInteraction.objects.create(
-                            ticket=ticket,
-                            user=ticket.user,
-                            interaction_type="user_message",
-                            content="User reported the issue is still occurring via Slack.",
-                        )
-                        handle_escalate(ticket, {
-                            "escalation_reason": "User reported issue persists after auto-resolution.",
-                            "reason": "Requested human help",
-                            "priority": "high",
-                        })
-                        requests.post(response_url, json={
-                            "replace_original": False,
-                            "text": f"🚨 Ticket #{ticket_id} reopened and escalated for human review.",
-                        })
-                    except Ticket.DoesNotExist:
-                        requests.post(response_url, json={
-                            "replace_original": False,
-                            "text": f"❌ Ticket #{ticket_id} not found.",
-                        })
+                    authz = _slack_authorize_ticket_action(
+                        action="reopen",
+                        ticket_id=ticket_id,
+                        slack_user_id=user_id,
+                        installation=inst_workspace,
+                    )
+                    if not authz.allowed or authz.ticket is None:
+                        _slack_deny_response(response_url, ticket_id=ticket_id, reason=authz.reason)
+                        return HttpResponse()
+                    ticket = authz.ticket
+                    ticket.status = "open"
+                    ticket.save(update_fields=["status", "updated_at"])
+                    TicketInteraction.objects.create(
+                        ticket=ticket,
+                        user=ticket.user,
+                        interaction_type="user_message",
+                        content="User reported the issue is still occurring via Slack.",
+                    )
+                    handle_escalate(ticket, {
+                        "escalation_reason": "User reported issue persists after auto-resolution.",
+                        "reason": "Requested human help",
+                        "priority": "high",
+                    })
+                    requests.post(response_url, json={
+                        "replace_original": False,
+                        "text": f"🚨 Ticket #{ticket_id} reopened and escalated for human review.",
+                    })
                     return HttpResponse()
                 elif action_id in ("feedback_positive", "feedback_negative"):
                     feedback = "helpful" if action_id == "feedback_positive" else "not helpful"
                     ticket_id = value.split("_")[-1]
-                    # Log feedback as TicketInteraction
-                    from tickets.models import Ticket, TicketInteraction
+                    from tickets.models import TicketInteraction
+                    authz = _slack_authorize_ticket_action(
+                        action="feedback",
+                        ticket_id=ticket_id,
+                        slack_user_id=user_id,
+                        installation=inst_workspace,
+                    )
+                    if not authz.allowed or authz.ticket is None:
+                        _slack_deny_response(response_url, ticket_id=ticket_id, reason=authz.reason)
+                        return HttpResponse()
                     try:
-                        ticket = Ticket.objects.get(ticket_id=ticket_id)
+                        ticket = authz.ticket
                         TicketInteraction.objects.create(
                             ticket=ticket,
                             user=ticket.user,
                             interaction_type="feedback",
                             content=f"User marked agent response as: {feedback}"
                         )
-                        # Sync to knowledge base if resolved and has agent response
                         ticket.sync_to_knowledge_base()
                     except Exception:
                         pass
@@ -866,6 +932,15 @@ class SlackInteractiveActionView(View):
                 # Handle clarification prompt
                 elif action_id == "clarify_ticket" and value.startswith("clarify_"):
                     ticket_id = value.replace("clarify_", "")
+                    authz = _slack_authorize_ticket_action(
+                        action="clarify",
+                        ticket_id=ticket_id,
+                        slack_user_id=user_id,
+                        installation=inst_workspace,
+                    )
+                    if not authz.allowed:
+                        _slack_deny_response(response_url, ticket_id=ticket_id, reason=authz.reason)
+                        return HttpResponse()
                     # Open a modal for the user to provide more info
                     if inst_workspace:
                         modal_view = {
@@ -914,10 +989,18 @@ class SlackInteractiveActionView(View):
                 # Handle "Escalate" action
                 elif action_id == "escalate_ticket" and value.startswith("escalate_"):
                     ticket_id = value.replace("escalate_", "")
-                    from tickets.models import Ticket
                     from tickets.tasks import handle_escalate
+                    authz = _slack_authorize_ticket_action(
+                        action="escalate",
+                        ticket_id=ticket_id,
+                        slack_user_id=user_id,
+                        installation=inst_workspace,
+                    )
+                    if not authz.allowed or authz.ticket is None:
+                        _slack_deny_response(response_url, ticket_id=ticket_id, reason=authz.reason)
+                        return HttpResponse()
+                    ticket = authz.ticket
                     try:
-                        ticket = Ticket.objects.get(ticket_id=ticket_id)
                         if (ticket.status or "").lower() == "escalated":
                             msg = f"Ticket #{ticket_id} is already escalated."
                         else:
@@ -926,8 +1009,6 @@ class SlackInteractiveActionView(View):
                                 "reason": "Requested human help",
                             })
                             msg = f"🚨 Ticket #{ticket_id} has been escalated. An IT admin will review it shortly."
-                    except Ticket.DoesNotExist:
-                        msg = f"❌ Ticket #{ticket_id} not found."
                     except Exception as exc:
                         logger.exception("Slack escalate failed for ticket %s", ticket_id)
                         msg = f"Could not escalate Ticket #{ticket_id}: {exc}"
@@ -939,6 +1020,15 @@ class SlackInteractiveActionView(View):
                 # Handle feedback text button
                 elif action_id == "feedback_text" and value.startswith("feedback_"):
                     ticket_id = value.replace("feedback_", "")
+                    authz = _slack_authorize_ticket_action(
+                        action="feedback",
+                        ticket_id=ticket_id,
+                        slack_user_id=user_id,
+                        installation=inst_workspace,
+                    )
+                    if not authz.allowed:
+                        _slack_deny_response(response_url, ticket_id=ticket_id, reason=authz.reason)
+                        return HttpResponse()
                     if inst_workspace:
                         modal_view = {
                             "type": "modal",
