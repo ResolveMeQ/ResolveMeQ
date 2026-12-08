@@ -293,6 +293,68 @@ def advanced_analytics(request):
     return Response(compute_advanced_analytics(ticket_qs=ticket_qs, workflow_qs=wf_qs))
 
 
+def _proof_report_queryset(request):
+    from .proof_metrics import filter_ticket_cohort, parse_report_range
+
+    from_dt, to_dt = parse_report_range(
+        request.GET.get("from") or request.GET.get("date_from"),
+        request.GET.get("to") or request.GET.get("date_to"),
+    )
+    source = (request.GET.get("source") or "").strip() or None
+    category = (request.GET.get("category") or "").strip() or None
+    if source and source not in {c[0] for c in Ticket.SOURCE_CHOICES}:
+        return None, Response({"error": f"Invalid source: {source}"}, status=400)
+    if category and category not in {c[0] for c in Ticket.CATEGORY_CHOICES}:
+        return None, Response({"error": f"Invalid category: {category}"}, status=400)
+    qs = filter_ticket_cohort(
+        _tickets_for_user(request),
+        from_dt=from_dt,
+        to_dt=to_dt,
+        source=source,
+        category=category,
+    )
+    return qs, None
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def proof_report(request):
+    """
+    Team-scoped proof report from the ResolutionEvent ledger.
+    Silence is not confirmation. Confirmation metrics are zero until Phase 2.
+    """
+    from .proof_metrics import compute_proof_metrics
+
+    qs, err = _proof_report_queryset(request)
+    if err is not None:
+        return err
+    payload = compute_proof_metrics(qs)
+    payload["filters"] = {
+        "from": request.GET.get("from") or request.GET.get("date_from"),
+        "to": request.GET.get("to") or request.GET.get("date_to"),
+        "source": request.GET.get("source") or None,
+        "category": request.GET.get("category") or None,
+    }
+    return Response(payload)
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def proof_report_export(request):
+    """CSV export of the same cohort as proof_report."""
+    from django.http import HttpResponse
+
+    from .proof_metrics import render_proof_report_csv
+
+    qs, err = _proof_report_queryset(request)
+    if err is not None:
+        return err
+    body = render_proof_report_csv(qs)
+    response = HttpResponse(body, content_type="text/csv")
+    response["Content-Disposition"] = 'attachment; filename="resolvemeq-proof-report.csv"'
+    return response
+
+
 @api_view(['POST'])
 @permission_classes([IsAuthenticatedOrAgent])
 @throttle_classes([AgentActionThrottle])
