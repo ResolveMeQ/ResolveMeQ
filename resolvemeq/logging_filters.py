@@ -11,6 +11,7 @@ from resolvemeq.db_errors import DNS_PATTERNS, TRANSIENT_DB_PATTERNS
 # response (even with no traceback). Keep failures in console/Sentry, not inbox.
 _WEBHOOK_ADMIN_EMAIL_PATH_PREFIXES = (
     "/api/billing/webhooks/",
+    "/api/email/inbound/",
 )
 
 

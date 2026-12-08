@@ -153,6 +153,7 @@ INSTALLED_APPS = [
     "integrations",
     "workflows",
     "policies",
+    "email_intake",
     'base',
     'monitoring',
     'public_api',
@@ -622,6 +623,23 @@ DEFAULT_FROM_EMAIL = _default_from or EMAIL_HOST_USER or 'webmaster@localhost'
 APP_NAME = os.getenv('APP_NAME', 'ResolveMeQ')
 # Optional Reply-To for transactional mail (support inbox).
 SUPPORT_EMAIL = os.getenv('SUPPORT_EMAIL', '').strip()
+
+# Phase 4: inbound email (Postmark preferred; Mailgun adapter available)
+EMAIL_INBOUND_DOMAIN = os.getenv("EMAIL_INBOUND_DOMAIN", "inbound.resolvemeq.net").strip()
+EMAIL_THREADING_SECRET = os.getenv("EMAIL_THREADING_SECRET", "").strip() or SECRET_KEY
+POSTMARK_INBOUND_BASIC_USER = os.getenv("POSTMARK_INBOUND_BASIC_USER", "").strip()
+POSTMARK_INBOUND_BASIC_PASSWORD = os.getenv("POSTMARK_INBOUND_BASIC_PASSWORD", "").strip()
+POSTMARK_INBOUND_WEBHOOK_TOKEN = os.getenv("POSTMARK_INBOUND_WEBHOOK_TOKEN", "").strip()
+MAILGUN_WEBHOOK_SIGNING_KEY = os.getenv("MAILGUN_WEBHOOK_SIGNING_KEY", "").strip()
+EMAIL_ALLOWED_ATTACHMENT_TYPES = [
+    t.strip()
+    for t in os.getenv(
+        "EMAIL_ALLOWED_ATTACHMENT_TYPES",
+        "image/,application/pdf,text/plain,text/csv,"
+        "application/msword,application/vnd.openxmlformats-officedocument",
+    ).split(",")
+    if t.strip()
+]
 
 # Operator inboxes for ticket escalation alerts (comma-separated). Also set DJANGO_ADMINS for Django-style admin tuples.
 _escalation_emails_raw = os.getenv("SUPPORT_ESCALATION_EMAILS", "").strip()
