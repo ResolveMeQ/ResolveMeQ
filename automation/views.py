@@ -5,7 +5,7 @@ from rest_framework.response import Response
 from base.condition_eval import ticket_condition_fields
 from base.models import Team
 from tickets.models import Ticket
-from tickets.scoping import active_team_id_for_user
+from tickets.scoping import active_team_id_for_user, explicit_team_id_from_request, user_belongs_to_team
 
 from .constants import ACTION_LABELS, TRIGGER_LABELS, VALID_ACTION_TYPES, VALID_TRIGGERS
 from .engine import dispatch_event
@@ -75,7 +75,10 @@ def automation_metadata(request):
 def rule_list_create(request):
     can_manage = user_can_manage_rules(request.user)
     if request.method == "GET":
-        qs = rules_queryset_for_user(request.user).order_by("priority", "name")
+        explicit = explicit_team_id_from_request(request)
+        if explicit and not user_belongs_to_team(request.user, explicit):
+            return Response({"error": "You are not a member of this workspace."}, status=403)
+        qs = rules_queryset_for_user(request.user, team_id=explicit or None).order_by("priority", "name")
         return Response({
             "can_manage": can_manage,
             "rules": [_rule_to_dict(r, can_edit=user_can_edit_rule(request.user, r)) for r in qs],

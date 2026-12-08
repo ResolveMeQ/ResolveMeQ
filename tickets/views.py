@@ -4,6 +4,7 @@ from django.db.models.functions import TruncWeek
 from django.utils import timezone
 from django.utils.text import get_valid_filename
 from rest_framework.decorators import api_view, permission_classes, parser_classes, throttle_classes
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, IsAdminUser
 from rest_framework.throttling import UserRateThrottle, ScopedRateThrottle
@@ -13,8 +14,12 @@ from .models import Ticket, TicketInteraction, ActionHistory, TicketResolution
 from .scoping import (
     active_team_id_for_user,
     escalation_queue_queryset_for_user,
+    explicit_team_id_from_request,
     tickets_queryset_for_request,
+    tickets_queryset_for_user,
+    user_belongs_to_team,
     user_can_access_ticket,
+    _platform_agent_has_ticket_access,
     user_can_assign_agent,
 )
 from .tasks import process_ticket_with_agent
@@ -154,7 +159,16 @@ def _ticket_community_search_hint(ticket, description_max=240):
 
 
 def _tickets_for_user(request):
-    """Tickets visible in list/search/analytics: own + assigned only."""
+    """Tickets visible in list/search/analytics.
+
+    An explicit team_id is honored only after membership is checked. Without one,
+    visibility stays on the stored active team.
+    """
+    explicit = explicit_team_id_from_request(request)
+    if explicit:
+        if not user_belongs_to_team(request.user, explicit):
+            raise PermissionDenied("You are not a member of this workspace.")
+        return tickets_queryset_for_user(request.user, team_id=explicit)
     return tickets_queryset_for_request(request)
 
 
@@ -782,7 +796,20 @@ def get_ticket(request, ticket_id):
         Ticket.objects.select_related("user", "assigned_to", "team").prefetch_related("external_references"),
         ticket_id=ticket_id,
     )
-    if not _can_access_ticket(request, ticket):
+    explicit = explicit_team_id_from_request(request)
+    if explicit:
+        if not user_belongs_to_team(request.user, explicit):
+            return Response(
+                {"error": "You are not a member of this workspace."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        in_workspace = tickets_queryset_for_user(request.user, team_id=explicit).filter(pk=ticket.pk).exists()
+        if not in_workspace and not _platform_agent_has_ticket_access(request.user, ticket):
+            return Response(
+                {"error": "You do not have permission to access this ticket."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+    elif not _can_access_ticket(request, ticket):
         return Response(
             {"error": "You do not have permission to access this ticket."},
             status=status.HTTP_403_FORBIDDEN,
@@ -941,7 +968,7 @@ def search_tickets(request):
     community_hints = []
     if len(q_strip) >= 2 and (not status_param or status_param == "resolved"):
         visible_ids = list(_tickets_for_user(request).values_list("ticket_id", flat=True))
-        team_tid = active_team_id_for_user(request.user)
+        team_tid = explicit_team_id_from_request(request) or active_team_id_for_user(request.user)
         cq = Ticket.objects.filter(status="resolved").exclude(ticket_id__in=visible_ids).filter(
             Q(description__icontains=q_strip) | Q(issue_type__icontains=q_strip)
         )
@@ -2065,7 +2092,18 @@ def action_history(request, ticket_id):
     """
     try:
         ticket = Ticket.objects.get(ticket_id=ticket_id)
-        if not user_can_access_ticket(request.user, ticket):
+        explicit = explicit_team_id_from_request(request)
+        if explicit:
+            if not user_belongs_to_team(request.user, explicit):
+                return Response(
+                    {"error": "You are not a member of this workspace."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            in_workspace = tickets_queryset_for_user(request.user, team_id=explicit).filter(pk=ticket.pk).exists()
+            allowed = in_workspace or _platform_agent_has_ticket_access(request.user, ticket)
+        else:
+            allowed = user_can_access_ticket(request.user, ticket)
+        if not allowed:
             return Response(
                 {"error": "You do not have permission to access this ticket."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -2096,6 +2134,51 @@ def action_history(request, ticket_id):
         return Response(
             {'error': 'Ticket not found'},
             status=status.HTTP_404_NOT_FOUND
+        )
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def policy_executions(request, ticket_id):
+    """Directory actions recorded for this ticket.
+
+    Returns the mode, status, and stored reason. The raw detail payload is omitted.
+    """
+    from policies.models import PolicyExecution
+
+    try:
+        ticket = Ticket.objects.get(ticket_id=ticket_id)
+        explicit = explicit_team_id_from_request(request)
+        if explicit:
+            if not user_belongs_to_team(request.user, explicit):
+                return Response(
+                    {"error": "You are not a member of this workspace."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+            in_workspace = tickets_queryset_for_user(request.user, team_id=explicit).filter(pk=ticket.pk).exists()
+            allowed = in_workspace or _platform_agent_has_ticket_access(request.user, ticket)
+        else:
+            allowed = user_can_access_ticket(request.user, ticket)
+        if not allowed:
+            return Response(
+                {"error": "You do not have permission to access this ticket."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        rows = []
+        for execution in PolicyExecution.objects.filter(ticket=ticket).order_by("-created_at")[:50]:
+            rows.append({
+                "id": str(execution.id),
+                "action_type": execution.action_type,
+                "mode_at_execution": execution.mode_at_execution,
+                "status": execution.status,
+                "message": execution.message or "",
+                "created_at": execution.created_at.isoformat(),
+            })
+        return Response({"ticket_id": ticket_id, "executions": rows})
+    except Ticket.DoesNotExist:
+        return Response(
+            {"error": "Ticket not found"},
+            status=status.HTTP_404_NOT_FOUND,
         )
 
 

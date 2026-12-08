@@ -11,7 +11,7 @@ from rest_framework.response import Response
 
 from base.team_permissions import user_can_manage_integrations, user_is_team_owner
 from policies.capabilities import capability_matrix
-from policies.earned_autonomy import team_performance_report
+from policies.earned_autonomy import compute_action_performance, team_performance_report
 from policies.gate import (
     ensure_default_policies,
     get_or_create_team_settings,
@@ -19,18 +19,38 @@ from policies.gate import (
 )
 from policies.identity import consume_challenge, start_channel_challenge
 from policies.models import ActionPolicy, ActionType, PolicyMode
-from tickets.scoping import active_team_id_for_user
+from tickets.scoping import active_team_id_for_user, explicit_team_id_from_request, user_belongs_to_team
 
 logger = logging.getLogger(__name__)
 
 
-def _active_team(user):
+def _active_team(user, request=None):
+    """Workspace for this call.
+
+    An explicit team_id is used only when the user owns or belongs to that team.
+    Returns the string "forbidden" when the id is present and the user is not a member.
+    """
     from base.models import Team
 
+    if request is not None:
+        requested = explicit_team_id_from_request(request)
+        if requested:
+            if not user_belongs_to_team(user, requested):
+                return "forbidden"
+            return Team.objects.filter(pk=requested).first()
     tid = active_team_id_for_user(user)
     if not tid:
         return None
     return Team.objects.filter(pk=tid).first()
+
+
+def _team_or_response(user, request):
+    team = _active_team(user, request)
+    if team == "forbidden":
+        return None, Response({"error": "You are not a member of this workspace."}, status=403)
+    if not team:
+        return None, Response({"error": "No active team."}, status=400)
+    return team, None
 
 
 def _policy_to_dict(p: ActionPolicy) -> dict:
@@ -67,9 +87,9 @@ def capabilities(request):
 @api_view(["GET", "PATCH"])
 @permission_classes([IsAuthenticated])
 def team_autonomy_settings(request):
-    team = _active_team(request.user)
-    if not team:
-        return Response({"error": "No active team."}, status=400)
+    team, err = _team_or_response(request.user, request)
+    if err:
+        return err
     settings_obj = get_or_create_team_settings(team)
     if request.method == "GET":
         return Response({
@@ -103,9 +123,9 @@ def team_autonomy_settings(request):
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def list_policies(request):
-    team = _active_team(request.user)
-    if not team:
-        return Response({"error": "No active team."}, status=400)
+    team, err = _team_or_response(request.user, request)
+    if err:
+        return err
     ensure_default_policies(team)
     policies = ActionPolicy.objects.filter(team=team).order_by("action_type")
     return Response({
@@ -118,9 +138,9 @@ def list_policies(request):
 @api_view(["PATCH"])
 @permission_classes([IsAuthenticated])
 def update_policy(request, policy_id):
-    team = _active_team(request.user)
-    if not team:
-        return Response({"error": "No active team."}, status=400)
+    team, err = _team_or_response(request.user, request)
+    if err:
+        return err
     if not (user_is_team_owner(request.user, team) or user_can_manage_integrations(request.user, team)):
         return Response({"error": "Only owners or integration admins can update policies."}, status=403)
     policy = get_object_or_404(ActionPolicy, pk=policy_id, team=team)
@@ -130,6 +150,18 @@ def update_policy(request, policy_id):
         mode = (data.get("mode") or "").strip().lower()
         if mode not in {m.value for m in PolicyMode}:
             return Response({"error": f"Invalid mode: {mode}"}, status=400)
+        if mode == PolicyMode.AUTONOMOUS and policy.mode != PolicyMode.AUTONOMOUS:
+            performance = compute_action_performance(team, policy.action_type)
+            if not performance["eligible_for_autonomous"]:
+                return Response(
+                    {
+                        "error": (
+                            "This action is not eligible for autonomous mode yet. "
+                            "It needs enough successful runs in the observation window."
+                        ),
+                    },
+                    status=400,
+                )
         # Never auto-promote; explicit owner/admin change only (this endpoint).
         policy.mode = mode
         if mode == PolicyMode.AUTONOMOUS:
@@ -160,9 +192,9 @@ def update_policy(request, policy_id):
 @permission_classes([IsAuthenticated])
 def demote_policy(request, policy_id):
     """One-click demotion back to supervised."""
-    team = _active_team(request.user)
-    if not team:
-        return Response({"error": "No active team."}, status=400)
+    team, err = _team_or_response(request.user, request)
+    if err:
+        return err
     if not (user_is_team_owner(request.user, team) or user_can_manage_integrations(request.user, team)):
         return Response({"error": "Forbidden"}, status=403)
     policy = get_object_or_404(ActionPolicy, pk=policy_id, team=team)
@@ -183,9 +215,9 @@ def start_verification(request):
     Start an in-channel / web identity challenge before a directory action.
     Returns challenge_id; one-time code is returned once for the authenticated session.
     """
-    team = _active_team(request.user)
-    if not team:
-        return Response({"error": "No active team."}, status=400)
+    team, err = _team_or_response(request.user, request)
+    if err:
+        return err
     action_type = (request.data.get("action_type") or "").strip()
     target_account = (request.data.get("target_account") or "").strip().lower()
     if action_type not in {a.value for a in ActionType}:

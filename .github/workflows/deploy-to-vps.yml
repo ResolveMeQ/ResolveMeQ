@@ -22,6 +22,9 @@ on:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     
     steps:
       - name: Checkout repository
@@ -88,13 +91,11 @@ jobs:
           set -e
           cd ${{ inputs.deployment_path }}
           
-          echo "📦 Stopping old containers and removing old images..."
-          docker compose down || true
-          docker rmi ghcr.io/${{ steps.lowercase.outputs.owner }}/resolvemeq-web:${{ inputs.image_tag }} || true
-          docker rmi ghcr.io/${{ steps.lowercase.outputs.owner }}/resolvemeq-celery:${{ inputs.image_tag }} || true
+          echo "⬇️  Pulling fresh images before restarting..."
+          docker compose pull
           
-          echo "⬇️  Pulling fresh images..."
-          docker compose pull --ignore-pull-failures
+          echo "📦 Restarting services..."
+          docker compose down || true
           
           echo "🚀 Starting services..."
           docker compose up -d

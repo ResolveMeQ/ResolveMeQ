@@ -36,6 +36,30 @@ def _platform_agent_has_ticket_access(user, ticket):
     return team_allows_platform_support(ticket.team)
 
 
+def user_belongs_to_team(user, team_id) -> bool:
+    """True when the user owns or is a member of the given team. The id alone is not trusted."""
+    if not user or not getattr(user, "is_authenticated", False) or not team_id:
+        return False
+    from base.models import Team
+
+    return Team.objects.filter(pk=team_id).filter(Q(members=user) | Q(owner=user)).exists()
+
+
+def explicit_team_id_from_request(request):
+    """Client-supplied team id from the query string or JSON body. Empty string if absent."""
+    raw = ""
+    getter = getattr(request, "query_params", None)
+    if getter is not None:
+        raw = getter.get("team_id") or ""
+    if not raw:
+        raw = request.GET.get("team_id") or ""
+    if not raw and request.method not in ("GET", "HEAD"):
+        data = getattr(request, "data", None)
+        if isinstance(data, dict):
+            raw = data.get("team_id") or ""
+    return str(raw).strip()
+
+
 def active_team_id_for_user(user):
     """
     Return UUID string of user's preferences.active_team if they are owner or member, else None.
@@ -49,17 +73,24 @@ def active_team_id_for_user(user):
     tid = prefs.active_team_id
     if not tid:
         return None
-    from base.models import Team
-
-    if not Team.objects.filter(pk=tid).filter(Q(members=user) | Q(owner=user)).exists():
+    if not user_belongs_to_team(user, tid):
         return None
     return tid
 
 
-def tickets_queryset_for_user(user):
-    """Queryset of tickets visible to this user (no request object)."""
+def tickets_queryset_for_user(user, team_id=None):
+    """Queryset of tickets visible to this user (no request object).
+
+    When team_id is set, the caller has already verified membership. The queryset
+    is only that team, plus the user's own team-less tickets. It does not include
+    other workspaces the user owns, and it does not include platform-agent
+    cross-tenant rows.
+    """
     if not user or not user.is_authenticated:
         return Ticket.objects.none()
+    if team_id:
+        own = Q(team_id=team_id) | Q(team__isnull=True, user=user) | Q(team__isnull=True, assigned_to=user)
+        return Ticket.objects.filter(own)
     tid = active_team_id_for_user(user)
     if tid:
         own = Q(team_id=tid) | Q(team__isnull=True, user=user) | Q(team__isnull=True, assigned_to=user)
@@ -69,6 +100,7 @@ def tickets_queryset_for_user(user):
     if getattr(user, "is_platform_agent", False):
         # Escalation-scoped cross-tenant access (see team_allows_platform_support docstring) --
         # OR'd in alongside whatever their own team/ownership already grants them.
+        # Not applied when the client names a workspace: that request stays on that workspace.
         return Ticket.objects.filter(own | Q(status="escalated") | Q(claimed_at__isnull=False))
     return Ticket.objects.filter(own)
 
