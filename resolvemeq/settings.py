@@ -134,6 +134,7 @@ INSTALLED_APPS = [
     "django.contrib.staticfiles",
     'corsheaders',
     'rest_framework',
+    'rest_framework_simplejwt.token_blacklist',
     "drf_yasg",
     "core",
     "tickets",
@@ -626,9 +627,12 @@ REST_FRAMEWORK = {
 }
 
 SIMPLE_JWT = {
-    # Phase 0: short-lived access; refresh lifetime addressed with rotation in a follow-up commit.
     'ACCESS_TOKEN_LIFETIME': timedelta(minutes=30),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=14),
+    # Rotate refresh on every use and blacklist the prior refresh (requires
+    # rest_framework_simplejwt.token_blacklist + migrate).
+    'ROTATE_REFRESH_TOKENS': True,
+    'BLACKLIST_AFTER_ROTATION': True,
 }
 
 AUTH_USER_MODEL = 'base.User'
