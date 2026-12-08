@@ -72,7 +72,7 @@ class EncryptExistingCredentialsCommandTest(TestCase):
         token = self._create_plaintext_token()
         out = StringIO()
         call_command("encrypt_existing_credentials", "--dry-run", stdout=out)
-        self.assertIn("would be re-encrypted", out.getvalue())
+        self.assertIn("would_encrypt=1", out.getvalue())
         self.assertEqual(_raw_access_token(token.pk), "xoxb-backfill-me")
 
     @override_settings(ENABLE_FIELD_ENCRYPTION=True, FIELD_ENCRYPTION_KEY=TEST_KEY)
@@ -98,3 +98,19 @@ class EncryptExistingCredentialsCommandTest(TestCase):
         call_command("encrypt_existing_credentials", stdout=out)
         self.assertIn("not set", out.getvalue())
         self.assertEqual(_raw_access_token(token.pk), "xoxb-backfill-me")
+
+    @override_settings(ENABLE_FIELD_ENCRYPTION=True, FIELD_ENCRYPTION_KEY=TEST_KEY)
+    def test_command_skips_already_encrypted_rows(self):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        token = SlackToken.objects.create(access_token="xoxb-already-encrypted")
+        raw_before = _raw_access_token(token.pk)
+        self.assertTrue(raw_before.startswith("gAAAAA"))
+        out = StringIO()
+        call_command("encrypt_existing_credentials", stdout=out)
+        self.assertEqual(_raw_access_token(token.pk), raw_before)
+        self.assertIn("skipped=", out.getvalue())
+        token.refresh_from_db()
+        self.assertEqual(token.access_token, "xoxb-already-encrypted")

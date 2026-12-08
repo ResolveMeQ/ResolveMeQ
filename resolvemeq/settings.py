@@ -51,14 +51,33 @@ if not SECRET_KEY:
         raise ImproperlyConfigured("SECRET_KEY environment variable must be set when DEBUG=False")
 
 # Encrypts OAuth/API credentials at rest (integrations/models.py) via
-# base.encrypted_fields.EncryptedTextField. Both must be set for encryption to
-# activate -- absent either, affected fields behave as plain text (safe default,
-# see base/encrypted_fields.py for the full rollout story). Generate a key with:
+# base.encrypted_fields.EncryptedTextField. Default ON when DEBUG is false.
+# Generate a key with:
 #   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-ENABLE_FIELD_ENCRYPTION = os.getenv("ENABLE_FIELD_ENCRYPTION", "false").strip().lower() in (
-    "1", "true", "yes",
-)
+# Losing FIELD_ENCRYPTION_KEY makes stored credentials unrecoverable — back it up
+# separately from the database.
+_enc_env = os.getenv("ENABLE_FIELD_ENCRYPTION", "").strip().lower()
+if _enc_env in ("1", "true", "yes"):
+    ENABLE_FIELD_ENCRYPTION = True
+elif _enc_env in ("0", "false", "no"):
+    ENABLE_FIELD_ENCRYPTION = False
+else:
+    ENABLE_FIELD_ENCRYPTION = not DEBUG
 FIELD_ENCRYPTION_KEY = os.getenv("FIELD_ENCRYPTION_KEY", "").strip()
+if ENABLE_FIELD_ENCRYPTION:
+    if not FIELD_ENCRYPTION_KEY:
+        raise ImproperlyConfigured(
+            "ENABLE_FIELD_ENCRYPTION is on but FIELD_ENCRYPTION_KEY is missing. "
+            "Set FIELD_ENCRYPTION_KEY or disable encryption explicitly."
+        )
+    try:
+        from cryptography.fernet import Fernet
+
+        Fernet(FIELD_ENCRYPTION_KEY.encode() if isinstance(FIELD_ENCRYPTION_KEY, str) else FIELD_ENCRYPTION_KEY)
+    except Exception as exc:
+        raise ImproperlyConfigured(
+            f"FIELD_ENCRYPTION_KEY is invalid for Fernet: {exc}"
+        ) from exc
 
 raw_hosts = os.getenv("ALLOWED_HOSTS", "localhost,127.0.0.1")
 if raw_hosts == "*":
