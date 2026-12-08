@@ -384,6 +384,17 @@ def handle_auto_resolve(ticket, params):
             defaults={'autonomous_action': 'AUTO_RESOLVE'}
         )
 
+        from tickets.resolution_ledger import record_resolution_event
+
+        record_resolution_event(
+            ticket=ticket,
+            event_type="ai_closed",
+            actor_type="ai",
+            confidence=confidence if isinstance(confidence, (int, float)) else None,
+            action_type="AUTO_RESOLVE",
+            metadata={"handler": "handle_auto_resolve"},
+        )
+
         # Notify user + schedule follow-up only once the writes above are
         # durably committed (a mid-transaction crash should not notify the
         # user of a resolution that never actually persisted).
@@ -452,6 +463,26 @@ def handle_escalate(ticket, params):
             user=ticket.user,
             interaction_type="agent_response",
             content=f"⚠️ Escalated: {reasoning}"
+        )
+
+        from tickets.resolution_ledger import record_resolution_event
+
+        actor = (params.get("ledger_actor_type") or "ai").strip().lower()
+        if actor not in ("ai", "human", "user", "system"):
+            actor = "ai"
+        event = (params.get("ledger_event_type") or "escalated").strip().lower()
+        if event not in ("escalated", "reopened"):
+            event = "escalated"
+        record_resolution_event(
+            ticket=ticket,
+            event_type=event,
+            actor_type=actor,
+            confidence=confidence if isinstance(confidence, (int, float)) else None,
+            action_type="ESCALATE",
+            metadata={
+                "handler": "handle_escalate",
+                "reason": (reasoning or "")[:500],
+            },
         )
 
     packet = build_handoff_packet(

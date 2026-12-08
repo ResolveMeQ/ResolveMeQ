@@ -36,6 +36,7 @@ def create_ticket_with_reporter(
     issue_type: str,
     description: str | None = "",
     category: str = "other",
+    source: str = "other",
     screenshot: str | None = None,
     reported_platform: str | None = None,
     status: str = "new",
@@ -47,6 +48,9 @@ def create_ticket_with_reporter(
     Agent processing is queued by tickets.signals.ticket_created (post_save).
     """
     tags = tags if tags is not None else []
+    valid_sources = {c[0] for c in Ticket.SOURCE_CHOICES}
+    if source not in valid_sources:
+        source = "other"
     ticket = Ticket.objects.create(
         user=user,
         team=team,
@@ -56,6 +60,7 @@ def create_ticket_with_reporter(
         screenshot=screenshot or None,
         reported_platform=reported_platform or None,
         category=category,
+        source=source,
         tags=tags,
         assigned_to=assigned_to,
     )

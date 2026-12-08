@@ -497,6 +497,7 @@ def _slack_modal_payload_view_submission(payload):
             description=description,
             screenshot=screenshot or None,
             category=category,
+            source="slack",
             status="new",
         )
         notify_user_ticket_created(
@@ -816,6 +817,21 @@ class SlackInteractiveActionView(View):
                     ticket = authz.ticket
                     ticket.status = "resolved"
                     ticket.save(update_fields=["status", "updated_at"])
+                    from tickets.resolution_ledger import record_resolution_event
+
+                    actor = authz.actor
+                    actor_type = (
+                        "user"
+                        if actor and ticket.user_id == getattr(actor, "id", None)
+                        else "human"
+                    )
+                    record_resolution_event(
+                        ticket=ticket,
+                        event_type="human_closed",
+                        actor_type=actor_type,
+                        action_type="SLACK_RESOLVE",
+                        metadata={"channel": "slack"},
+                    )
                     notify_user_ticket_resolved(ticket)
                     if inst_workspace:
                         feedback_blocks = [
@@ -912,6 +928,8 @@ class SlackInteractiveActionView(View):
                         "escalation_reason": "User reported issue persists after auto-resolution.",
                         "reason": "Requested human help",
                         "priority": "high",
+                        "ledger_event_type": "reopened",
+                        "ledger_actor_type": "user",
                     })
                     requests.post(response_url, json={
                         "replace_original": False,

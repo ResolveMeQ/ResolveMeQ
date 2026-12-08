@@ -89,6 +89,7 @@ def spawn_child_ticket_for_step(workflow, step):
         status="open",
         description=_child_description(workflow, step),
         category=category,
+        source="other",
         tags=["workflow_child", f"workflow:{workflow.id}", f"step:{step.id}"],
     )
     TicketInteraction.objects.create(

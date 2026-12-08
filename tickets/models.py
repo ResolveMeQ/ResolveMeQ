@@ -119,6 +119,22 @@ class Ticket(models.Model):
         on_delete=models.SET_NULL
     )
     category = models.CharField(max_length=30, choices=CATEGORY_CHOICES, default="other")
+    SOURCE_CHOICES = [
+        ("web", "Web"),
+        ("slack", "Slack"),
+        ("teams", "Teams"),
+        ("email", "Email"),
+        ("api", "API"),
+        ("chat", "Chat"),
+        ("other", "Other"),
+    ]
+    source = models.CharField(
+        max_length=16,
+        choices=SOURCE_CHOICES,
+        default="other",
+        db_index=True,
+        help_text="Intake channel for this ticket (set at creation; backfilled as other).",
+    )
     tags = models.JSONField(default=list, blank=True)
     duplicate_of = models.ForeignKey(
         "self",
@@ -749,6 +765,67 @@ class TicketResolution(models.Model):
     
     def __str__(self):
         return f"Resolution tracking for Ticket #{self.ticket.ticket_id}"
+
+
+class ResolutionEvent(models.Model):
+    """
+    Append-only resolution ledger for proof metrics (Phase 1).
+    Never update or delete rows in application code.
+    """
+
+    EVENT_TYPES = [
+        ("ai_closed", "AI closed"),
+        ("human_closed", "Human closed"),
+        ("user_confirmed", "User confirmed"),
+        ("auto_confirmed_by_silence", "Auto-confirmed by silence"),
+        ("reopened", "Reopened"),
+        ("escalated", "Escalated"),
+    ]
+    ACTOR_TYPES = [
+        ("ai", "AI"),
+        ("human", "Human"),
+        ("user", "User"),
+        ("system", "System"),
+    ]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    ticket = models.ForeignKey(
+        Ticket,
+        on_delete=models.CASCADE,
+        related_name="resolution_events",
+    )
+    team = models.ForeignKey(
+        "base.Team",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="resolution_events",
+    )
+    event_type = models.CharField(max_length=64, choices=EVENT_TYPES, db_index=True)
+    actor_type = models.CharField(max_length=16, choices=ACTOR_TYPES)
+    confidence = models.FloatField(null=True, blank=True)
+    action_type = models.CharField(max_length=64, blank=True, default="")
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["created_at"]
+        indexes = [
+            models.Index(fields=["team", "created_at"]),
+            models.Index(fields=["ticket", "created_at"]),
+            models.Index(fields=["event_type", "created_at"]),
+        ]
+
+    def save(self, *args, **kwargs):
+        if self.pk and ResolutionEvent.objects.filter(pk=self.pk).exists():
+            raise ValueError("Resolution events are immutable.")
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValueError("Resolution events cannot be deleted.")
+
+    def __str__(self):
+        return f"{self.event_type} ticket={self.ticket_id} @ {self.created_at}"
 
 
 class ActionHistory(models.Model):
