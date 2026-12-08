@@ -3,6 +3,14 @@
 
 import os
 import sys
+
+# Set before importing production settings so Phase 0 fail-closed checks
+# (SECRET_KEY, field encryption, ALLOWED_HOSTS) do not block test collection.
+os.environ.setdefault("DEBUG", "True")
+os.environ.setdefault("ENABLE_FIELD_ENCRYPTION", "false")
+os.environ.setdefault("SECRET_KEY", "test-secret-key-for-ci-only-not-for-prod")
+os.environ.setdefault("ALLOWED_HOSTS", "localhost,testserver")
+
 from resolvemeq.settings import *
 
 # Test database configuration

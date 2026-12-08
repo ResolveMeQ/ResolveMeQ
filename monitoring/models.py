@@ -25,6 +25,7 @@ class ComplianceAuditEvent(models.Model):
         ("workspace.admin.revoked", "Workspace admin revoked"),
         ("workspace.permissions.updated", "Workspace permissions updated"),
         ("audit.exported", "Audit log exported"),
+        ("security.channel_action_denied", "Channel action denied"),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

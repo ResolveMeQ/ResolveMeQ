@@ -230,7 +230,6 @@ class User(AbstractBaseUser, PermissionsMixin):
         self.secure_code_expiry = None
         self.save(update_fields=['is_verified', 'is_active', 'secure_code', 'secure_code_expiry'])
         self.refresh_from_db()
-        print(f"After save: secure_code_expiry = {self.secure_code_expiry}")
 
     def check_user_is_verified(self, secure_code=None) -> bool:
         """
