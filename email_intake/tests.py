@@ -281,3 +281,33 @@ class PostmarkWebhookViewTests(TestCase):
         self.assertTrue(body["ok"])
         self.assertEqual(body["disposition"], "accepted")
         self.assertEqual(Ticket.objects.filter(source="email").count(), 1)
+
+
+@override_settings(TEST_DISABLE_AGENT=True)
+class EmailInboxManagementAPITests(TestCase):
+    def setUp(self):
+        from rest_framework.test import APIClient
+
+        self.owner = User.objects.create_user(
+            username="eowner", email="eowner@example.com", password="pw"
+        )
+        self.team = Team.objects.create(name="Email UI Co", owner=self.owner)
+        self.team.members.add(self.owner)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.owner)
+
+    def test_configure_and_status(self):
+        resp = self.client.post(
+            f"/api/email/configure/?team_id={self.team.id}",
+            {
+                "inbound_local": "helpdesk",
+                "sender_display_name": "Help",
+                "enabled": True,
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201)
+        self.assertEqual(resp.data["inbox"]["inbound_local"], "helpdesk")
+        status = self.client.get(f"/api/email/status/?team_id={self.team.id}")
+        self.assertTrue(status.data["configured"])
+        self.assertIn("helpdesk@", status.data["inbox"]["inbound_address"])
