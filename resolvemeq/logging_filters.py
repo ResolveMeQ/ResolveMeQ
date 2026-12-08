@@ -12,6 +12,7 @@ from resolvemeq.db_errors import DNS_PATTERNS, TRANSIENT_DB_PATTERNS
 _WEBHOOK_ADMIN_EMAIL_PATH_PREFIXES = (
     "/api/billing/webhooks/",
     "/api/email/inbound/",
+    "/api/psa/webhooks/",
 )
 
 

@@ -154,6 +154,7 @@ INSTALLED_APPS = [
     "workflows",
     "policies",
     "email_intake",
+    "psa",
     'base',
     'monitoring',
     'public_api',
