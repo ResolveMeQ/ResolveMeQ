@@ -152,6 +152,7 @@ INSTALLED_APPS = [
     "automation",
     "integrations",
     "workflows",
+    "policies",
     'base',
     'monitoring',
     'public_api',
@@ -590,6 +591,19 @@ if ENABLE_VERIFICATION_SILENCE_SWEEP:
     CELERY_BEAT_SCHEDULE["verification-silence-sweep"] = {
         "task": "tickets.tasks.process_due_verifications",
         "schedule": crontab(minute="*/10"),
+    }
+
+# Phase 3: global autonomy kill switch (immediate effect on future executions).
+AUTONOMY_GLOBAL_KILL_SWITCH = os.getenv(
+    "AUTONOMY_GLOBAL_KILL_SWITCH", "false"
+).strip().lower() in ("1", "true", "yes")
+ENABLE_AUTONOMY_DEMOTION_SWEEP = os.getenv(
+    "ENABLE_AUTONOMY_DEMOTION_SWEEP", "true"
+).strip().lower() in ("1", "true", "yes", "")
+if ENABLE_AUTONOMY_DEMOTION_SWEEP:
+    CELERY_BEAT_SCHEDULE["autonomy-demotion-sweep"] = {
+        "task": "policies.tasks.sweep_autonomy_demotions",
+        "schedule": crontab(minute="*/15"),
     }
 
 # Optional: token for GET /api/monitoring/health/complete/ (uptime checks without admin JWT)

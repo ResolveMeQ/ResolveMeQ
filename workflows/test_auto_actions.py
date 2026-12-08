@@ -19,6 +19,22 @@ def _set_active_team(user, team):
     prefs.save()
 
 
+def _complete_identity_verification(client, *, action_type, target_account):
+    start = client.post(
+        "/api/policies/verify/start/",
+        {"action_type": action_type, "target_account": target_account},
+        format="json",
+    )
+    assert start.status_code == 200, start.data
+    done = client.post(
+        "/api/policies/verify/complete/",
+        {"challenge_id": start.data["challenge_id"], "code": start.data["one_time_code"]},
+        format="json",
+    )
+    assert done.status_code == 200, done.data
+    return done.data
+
+
 class WorkflowAutoActionLifecycleTest(TestCase):
     def setUp(self):
         self.owner = User.objects.create_user(username="offboard1", email="leaver@example.com", password="pw")
@@ -77,13 +93,17 @@ class WorkflowAutoActionLifecycleTest(TestCase):
         self.step.refresh_from_db()
         self.assertEqual(self.step.status, "active")
 
+    @patch("policies.postcheck.run_postcheck", return_value=(True, "ok", {}))
     @patch("integrations.connectors.okta.run_okta_action")
-    def test_execute_success_marks_step_done_and_logs_executor(self, mock_action):
+    def test_execute_success_marks_step_done_and_logs_executor(self, mock_action, _post):
         mock_action.return_value = (True, "Okta user leaver@example.com deactivated.", {"email": "leaver@example.com"})
         self.client.force_authenticate(self.staff)
+        _complete_identity_verification(
+            self.client, action_type="user_offboard", target_account="leaver@example.com"
+        )
         resp = self.client.post(self.url, {"confirm": True}, format="json")
         self.assertEqual(resp.status_code, 200)
-        self.assertTrue(resp.data["passed"])
+        self.assertTrue(resp.data["passed"], resp.data)
         self.step.refresh_from_db()
         self.assertEqual(self.step.status, "done")
         log = ConnectorActionLog.objects.get(workflow_step=self.step)
@@ -94,13 +114,26 @@ class WorkflowAutoActionLifecycleTest(TestCase):
         next_step.refresh_from_db()
         self.assertEqual(next_step.status, "active")
 
+    @patch("policies.postcheck.run_postcheck", return_value=(True, "ok", {}))
     @patch("integrations.connectors.okta.run_okta_action")
-    def test_execute_failure_leaves_step_active(self, mock_action):
+    def test_execute_failure_leaves_step_active(self, mock_action, _post):
         mock_action.return_value = (False, "No Okta user with email leaver@example.com.", {"email": "leaver@example.com"})
+        self.client.force_authenticate(self.staff)
+        _complete_identity_verification(
+            self.client, action_type="user_offboard", target_account="leaver@example.com"
+        )
+        resp = self.client.post(self.url, {"confirm": True}, format="json")
+        self.assertEqual(resp.status_code, 200)
+        self.assertFalse(resp.data["passed"])
+        self.step.refresh_from_db()
+        self.assertEqual(self.step.status, "active")
+
+    def test_execute_blocked_without_identity_verification(self):
         self.client.force_authenticate(self.staff)
         resp = self.client.post(self.url, {"confirm": True}, format="json")
         self.assertEqual(resp.status_code, 200)
         self.assertFalse(resp.data["passed"])
+        self.assertIn("identity_verification", resp.data["message"])
         self.step.refresh_from_db()
         self.assertEqual(self.step.status, "active")
 
@@ -164,14 +197,18 @@ class WorkflowAutoActionGeneratedPasswordTest(TestCase):
         self.url = f"/api/workflows/{self.workflow.id}/steps/{self.step.id}/auto-action/"
         self.client = APIClient()
 
+    @patch("policies.postcheck.run_postcheck", return_value=(True, "ok", {}))
     @patch("integrations.connectors.okta.run_okta_action")
-    def test_generated_password_returned_but_not_persisted(self, mock_action):
+    def test_generated_password_returned_but_not_persisted(self, mock_action, _post):
         mock_action.return_value = (
             True,
             "Password reset for Okta user.",
             {"email": "leaver2@example.com", "temp_password": "Sup3r$ecretPW"},
         )
         self.client.force_authenticate(self.staff)
+        _complete_identity_verification(
+            self.client, action_type="password_reset", target_account="leaver2@example.com"
+        )
         resp = self.client.post(self.url, {"confirm": True}, format="json")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.data.get("generated_password"), "Sup3r$ecretPW")

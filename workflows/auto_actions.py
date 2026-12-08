@@ -1,11 +1,15 @@
 """
 Run workflow template auto_action steps against external connectors.
 
-Unlike auto_checks.py (read-only, safe to run any time), these are WRITE actions
-against Okta/Google Workspace/Microsoft 365 (deactivate user, reset password,
-remove from group, revoke license) -- they must never fire automatically.
-run_auto_action is only ever called from workflows.views.execute_auto_action,
-which requires an explicit staff confirmation on each call (see that view).
+Write actions against Okta / Google Workspace / Microsoft 365 are gated by
+policies.gate.evaluate_execution (Phase 3):
+
+- supervised: requires explicit human confirm=true AND passed identity verification
+- autonomous: requires passed identity verification, limits, kill switches off;
+  privileged targets still require human confirm
+- off / unsupported / kill switch: blocked
+
+The FastAPI agent may recommend an action; it must never bypass this gate.
 """
 
 from __future__ import annotations
@@ -79,13 +83,64 @@ def latest_action_result(step) -> Optional[dict]:
     }
 
 
-def run_auto_action(step, workflow, *, user) -> Tuple[bool, str, Optional[str]]:
+def _execute_connector(connector, action_type, email, cfg, team_id, workflow, step, user):
+    if connector == "okta":
+        from integrations.connectors.okta import get_active_installation, run_okta_action
+
+        installation = get_active_installation(team_id)
+        if not installation:
+            return False, "Connect Okta in Settings → Integrations to run this action.", None, {}
+        passed, msg, detail = run_okta_action(
+            installation, action_type, email=email, group_id=(cfg.get("group_id") or ""),
+        )
+        secret = (detail or {}).pop("temp_password", None)
+        return passed, msg, secret, detail or {}
+
+    if connector == "google_workspace":
+        from integrations.connectors.google_workspace import get_active_installation, run_google_action
+
+        installation = get_active_installation(team_id)
+        if not installation:
+            return False, "Connect Google Workspace in Settings → Integrations to run this action.", None, {}
+        passed, msg, detail = run_google_action(
+            installation, action_type, email=email,
+            group_id=(cfg.get("group_id") or ""), sku_id=(cfg.get("sku_id") or ""),
+        )
+        secret = (detail or {}).pop("temp_password", None)
+        return passed, msg, secret, detail or {}
+
+    if connector == "microsoft365":
+        from integrations.connectors.microsoft365 import get_active_installation, run_microsoft_action
+
+        installation = get_active_installation(team_id)
+        if not installation:
+            return False, "Connect Microsoft 365 in Settings → Integrations to run this action.", None, {}
+        passed, msg, detail = run_microsoft_action(
+            installation, action_type, email=email,
+            group_id=(cfg.get("group_id") or ""), sku_id=(cfg.get("sku_id") or ""),
+        )
+        secret = (detail or {}).pop("temp_password", None)
+        return passed, msg, secret, detail or {}
+
+    return False, f"Unsupported connector: {connector}", None, {}
+
+
+def run_auto_action(
+    step,
+    workflow,
+    *,
+    user,
+    confirm: bool = True,
+    autonomous_intent: bool = False,
+) -> Tuple[bool, str, Optional[str]]:
     """
     Execute the connector write action for an active auto_action step.
-    Returns (passed, message, generated_secret). generated_secret (e.g. a one-time
-    temp password for a reset_password action) is returned to the caller only --
-    it is never written to ConnectorActionLog.detail or any other persisted record.
+    Returns (passed, message, generated_secret). generated_secret is never persisted.
     """
+    from policies.earned_autonomy import maybe_demote_policy
+    from policies.gate import evaluate_execution, policy_action_from_connector_action, record_execution
+    from policies.postcheck import run_postcheck
+
     if step.step_type != "auto_action":
         return False, "Step is not an auto_action step.", None
 
@@ -107,6 +162,7 @@ def run_auto_action(step, workflow, *, user) -> Tuple[bool, str, Optional[str]]:
     action_type = (cfg.get("action") or "").strip()
     email_from = (cfg.get("email_from") or "ticket_reporter").strip()
     team_id = workflow.team_id
+    team = workflow.team
 
     email = resolve_check_email(workflow, email_from)
     if not email:
@@ -123,97 +179,158 @@ def run_auto_action(step, workflow, *, user) -> Tuple[bool, str, Optional[str]]:
         )
         return False, "Could not resolve user email for action.", None
 
-    if connector == "okta":
-        from integrations.connectors.okta import get_active_installation, run_okta_action
+    decision = evaluate_execution(
+        team=team,
+        connector=connector,
+        connector_action=action_type,
+        target_account=email,
+        user=user,
+        ticket=getattr(workflow, "ticket", None),
+        confirm=confirm,
+        autonomous_intent=autonomous_intent,
+    )
+    policy_action = policy_action_from_connector_action(action_type) or action_type
 
-        installation = get_active_installation(team_id)
-        if not installation:
-            _log_action(
-                team_id=team_id, workflow=workflow, step=step, connector="okta", action_type=action_type,
-                status="skipped", message="Connect Okta in Settings → Integrations to run this action.",
-                executed_by=user,
-            )
-            return False, "Connect Okta in Settings → Integrations to run this action.", None
-        try:
-            passed, msg, detail = run_okta_action(
-                installation, action_type, email=email, group_id=(cfg.get("group_id") or ""),
-            )
-        except Exception as exc:
-            logger.warning("Okta auto_action failed: %s", exc)
-            _log_action(
-                team_id=team_id, workflow=workflow, step=step, connector="okta", action_type=action_type,
-                status="error", message=str(exc), detail={"email": email}, executed_by=user,
-            )
-            return False, str(exc), None
-        secret = (detail or {}).pop("temp_password", None)
+    if not decision.allowed:
         _log_action(
-            team_id=team_id, workflow=workflow, step=step, connector="okta", action_type=action_type,
-            status="success" if passed else "failed", message=msg, detail=detail, executed_by=user,
+            team_id=team_id,
+            workflow=workflow,
+            step=step,
+            connector=connector or "unknown",
+            action_type=action_type,
+            status="skipped",
+            message=f"Blocked by policy gate: {decision.reason}",
+            detail=decision.details,
+            executed_by=user,
         )
-        return passed, msg, secret
+        record_execution(
+            team=team,
+            policy=decision.policy,
+            action_type=policy_action,
+            mode=decision.mode,
+            connector=connector,
+            target_account=email,
+            status="blocked",
+            message=decision.reason,
+            detail=decision.details,
+            evidence=decision.evidence,
+            ticket=getattr(workflow, "ticket", None),
+            workflow_step_id=step.pk,
+            executed_by=user,
+            supervised=decision.requires_human_confirm,
+        )
+        return False, f"Blocked by policy: {decision.reason}", None
 
-    if connector == "google_workspace":
-        from integrations.connectors.google_workspace import get_active_installation, run_google_action
-
-        installation = get_active_installation(team_id)
-        if not installation:
-            _log_action(
-                team_id=team_id, workflow=workflow, step=step, connector="google_workspace", action_type=action_type,
-                status="skipped", message="Connect Google Workspace in Settings → Integrations to run this action.",
-                executed_by=user,
-            )
-            return False, "Connect Google Workspace in Settings → Integrations to run this action.", None
-        try:
-            passed, msg, detail = run_google_action(
-                installation, action_type, email=email,
-                group_id=(cfg.get("group_id") or ""), sku_id=(cfg.get("sku_id") or ""),
-            )
-        except Exception as exc:
-            logger.warning("Google auto_action failed: %s", exc)
-            _log_action(
-                team_id=team_id, workflow=workflow, step=step, connector="google_workspace", action_type=action_type,
-                status="error", message=str(exc), detail={"email": email}, executed_by=user,
-            )
-            return False, str(exc), None
-        secret = (detail or {}).pop("temp_password", None)
+    try:
+        passed, msg, secret, detail = _execute_connector(
+            connector, action_type, email, cfg, team_id, workflow, step, user
+        )
+    except Exception as exc:
+        logger.warning("%s auto_action failed: %s", connector, exc)
         _log_action(
-            team_id=team_id, workflow=workflow, step=step, connector="google_workspace", action_type=action_type,
-            status="success" if passed else "failed", message=msg, detail=detail, executed_by=user,
+            team_id=team_id, workflow=workflow, step=step, connector=connector, action_type=action_type,
+            status="error", message=str(exc), detail={"email": email}, executed_by=user,
         )
-        return passed, msg, secret
+        record_execution(
+            team=team,
+            policy=decision.policy,
+            action_type=policy_action,
+            mode=decision.mode,
+            connector=connector,
+            target_account=email,
+            status="failed",
+            message=str(exc),
+            evidence=decision.evidence,
+            ticket=getattr(workflow, "ticket", None),
+            workflow_step_id=step.pk,
+            executed_by=user,
+            supervised=decision.requires_human_confirm,
+        )
+        if decision.policy:
+            maybe_demote_policy(decision.policy)
+        return False, str(exc), None
 
-    if connector == "microsoft365":
-        from integrations.connectors.microsoft365 import get_active_installation, run_microsoft_action
-
-        installation = get_active_installation(team_id)
-        if not installation:
-            _log_action(
-                team_id=team_id, workflow=workflow, step=step, connector="microsoft365", action_type=action_type,
-                status="skipped", message="Connect Microsoft 365 in Settings → Integrations to run this action.",
-                executed_by=user,
-            )
-            return False, "Connect Microsoft 365 in Settings → Integrations to run this action.", None
-        try:
-            passed, msg, detail = run_microsoft_action(
-                installation, action_type, email=email,
-                group_id=(cfg.get("group_id") or ""), sku_id=(cfg.get("sku_id") or ""),
-            )
-        except Exception as exc:
-            logger.warning("Microsoft auto_action failed: %s", exc)
-            _log_action(
-                team_id=team_id, workflow=workflow, step=step, connector="microsoft365", action_type=action_type,
-                status="error", message=str(exc), detail={"email": email}, executed_by=user,
-            )
-            return False, str(exc), None
-        secret = (detail or {}).pop("temp_password", None)
+    if not passed:
         _log_action(
-            team_id=team_id, workflow=workflow, step=step, connector="microsoft365", action_type=action_type,
-            status="success" if passed else "failed", message=msg, detail=detail, executed_by=user,
+            team_id=team_id, workflow=workflow, step=step, connector=connector, action_type=action_type,
+            status="failed", message=msg, detail=detail, executed_by=user,
         )
-        return passed, msg, secret
+        record_execution(
+            team=team,
+            policy=decision.policy,
+            action_type=policy_action,
+            mode=decision.mode,
+            connector=connector,
+            target_account=email,
+            status="failed",
+            message=msg,
+            detail=detail,
+            evidence=decision.evidence,
+            ticket=getattr(workflow, "ticket", None),
+            workflow_step_id=step.pk,
+            executed_by=user,
+            supervised=decision.requires_human_confirm,
+        )
+        if decision.policy:
+            maybe_demote_policy(decision.policy)
+        return False, msg, secret
+
+    post_ok, post_msg, post_meta = run_postcheck(
+        connector=connector, action=action_type, email=email, team_id=team_id, detail=detail,
+    )
+    if not post_ok:
+        _log_action(
+            team_id=team_id, workflow=workflow, step=step, connector=connector, action_type=action_type,
+            status="failed", message=f"Post-check failed: {post_msg}", detail={**detail, "postcheck": post_meta},
+            executed_by=user,
+        )
+        record_execution(
+            team=team,
+            policy=decision.policy,
+            action_type=policy_action,
+            mode=decision.mode,
+            connector=connector,
+            target_account=email,
+            status="postcheck_failed",
+            message=post_msg,
+            detail={**detail, "postcheck": post_meta},
+            evidence=decision.evidence,
+            ticket=getattr(workflow, "ticket", None),
+            workflow_step_id=step.pk,
+            executed_by=user,
+            supervised=decision.requires_human_confirm,
+        )
+        if decision.policy:
+            maybe_demote_policy(decision.policy)
+        try:
+            from tickets.notifications import notify_support_escalation
+            if getattr(workflow, "ticket", None):
+                notify_support_escalation(
+                    workflow.ticket,
+                    {"escalation_reason": f"Post-check failed after {action_type}: {post_msg}"},
+                )
+        except Exception as exc:
+            logger.warning("Post-check escalation notify failed: %s", exc)
+        return False, f"Action ran but post-check failed: {post_msg}", secret
 
     _log_action(
-        team_id=team_id, workflow=workflow, step=step, connector=connector or "unknown", action_type=action_type,
-        status="error", message=f"Unsupported connector: {connector}", executed_by=user,
+        team_id=team_id, workflow=workflow, step=step, connector=connector, action_type=action_type,
+        status="success", message=msg, detail={**detail, "postcheck": post_meta}, executed_by=user,
     )
-    return False, f"Unsupported connector: {connector}", None
+    record_execution(
+        team=team,
+        policy=decision.policy,
+        action_type=policy_action,
+        mode=decision.mode,
+        connector=connector,
+        target_account=email,
+        status="success",
+        message=msg,
+        detail={**detail, "postcheck": post_meta},
+        evidence=decision.evidence,
+        ticket=getattr(workflow, "ticket", None),
+        workflow_step_id=step.pk,
+        executed_by=user,
+        supervised=decision.requires_human_confirm,
+    )
+    return True, msg, secret
