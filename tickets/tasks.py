@@ -244,14 +244,22 @@ def process_ticket_with_agent_sync(ticket, billing_user, force=False, billing_pr
             recommended_action=str(agent_response.get("recommended_action") or ""),
         )
 
-        try:
-            notify_user_agent_response(str(ticket.user_id), ticket.ticket_id, agent_response)
-        except Exception as slack_exc:
-            logger.warning("notify_user_agent_response failed for ticket %s: %s", ticket.ticket_id, slack_exc)
-
         autonomous_agent = AutonomousAgent(ticket)
         action, params = autonomous_agent.decide_autonomous_action()
         logger.info(f"Autonomous agent decided: {action.value} for ticket {ticket.ticket_id} (sync path)")
+
+        # Match Celery path: skip generic Slack summary when the action sends its own message.
+        skip_agent_slack_summary = action in (
+            AgentAction.AUTO_RESOLVE,
+            AgentAction.ESCALATE,
+            AgentAction.REQUEST_CLARIFICATION,
+        )
+        if not skip_agent_slack_summary:
+            try:
+                notify_user_agent_response(str(ticket.user_id), ticket.ticket_id, agent_response)
+            except Exception as slack_exc:
+                logger.warning("notify_user_agent_response failed for ticket %s: %s", ticket.ticket_id, slack_exc)
+
         # Run in-process: Celery's broker may be exactly what's unavailable right now.
         execute_autonomous_action(ticket.ticket_id, action.value, params)
 
@@ -542,17 +550,31 @@ def handle_assign_to_team(ticket, params):
     
     # Capture state before
     before_state = {
-        'assigned_to_id': ticket.assigned_to.user_id if ticket.assigned_to else None,
+        'assigned_to_id': str(ticket.assigned_to_id) if ticket.assigned_to_id else None,
         'status': ticket.status
     }
     
     assigned_team = params.get("assigned_team", "IT Support")
     ticket.status = "assigned"
     ticket.save()
+
+    # Set a real assignee via predictive routing when confidence meets threshold.
+    if not ticket.assigned_to_id:
+        try:
+            from tickets.predictive_routing import maybe_apply_predictive_routing
+
+            maybe_apply_predictive_routing(ticket, auto_assign=True)
+            ticket.refresh_from_db(fields=["assigned_to", "status"])
+        except Exception as exc:
+            logger.warning(
+                "Predictive routing on assign_to_team failed for ticket %s: %s",
+                ticket.ticket_id,
+                exc,
+            )
     
     # Capture state after
     after_state = {
-        'assigned_to_id': ticket.assigned_to.user_id if ticket.assigned_to else None,
+        'assigned_to_id': str(ticket.assigned_to_id) if ticket.assigned_to_id else None,
         'status': ticket.status
     }
     

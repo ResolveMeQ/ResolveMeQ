@@ -828,6 +828,32 @@ class ResolutionEvent(models.Model):
         return f"{self.event_type} ticket={self.ticket_id} @ {self.created_at}"
 
 
+class ReplayRun(models.Model):
+    """
+    Prospect / pilot dry-run of agent analyze. Always simulation=True for Phase 1;
+    never feeds proof metrics or mutates tickets/quota/notifications.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    team = models.ForeignKey(
+        "base.Team",
+        on_delete=models.CASCADE,
+        related_name="replay_runs",
+    )
+    simulation = models.BooleanField(default=True, db_index=True)
+    source = models.CharField(max_length=16, default="range")  # range | csv
+    date_from = models.DateField(null=True, blank=True)
+    date_to = models.DateField(null=True, blank=True)
+    summary = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"ReplayRun {self.id} team={self.team_id} sim={self.simulation}"
+
+
 class ActionHistory(models.Model):
     """
     Audit trail for all autonomous actions with rollback capability.
