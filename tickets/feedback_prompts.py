@@ -16,18 +16,24 @@ def build_feedback_prompts(ticket, user) -> List[Dict[str, Any]]:
 
     prompts: List[Dict[str, Any]] = []
 
-    if ticket.status == "resolved":
+    if ticket.status in ("pending_verification", "resolved"):
         try:
             tr = TicketResolution.objects.get(ticket=ticket)
-            if tr.response_received_at is None:
+            needs_prompt = tr.response_received_at is None or ticket.status == "pending_verification"
+            if needs_prompt and tr.response_received_at is None:
                 prompts.append(
                     {
                         "id": "resolution_outcome",
                         "kind": "survey",
                         "priority": 100,
-                        "title": "Did the resolution work?",
-                        "message": "Quick feedback helps train the AI and improve support.",
-                        "cta_label": "Share feedback",
+                        "title": "Did this fix it?",
+                        "message": (
+                            "Confirm so we can close the ticket. If you don’t reply, "
+                            "it may auto-close after the verification window — silence is not confirmation."
+                            if ticket.status == "pending_verification"
+                            else "Quick feedback helps train the AI and improve support."
+                        ),
+                        "cta_label": "Confirm outcome",
                         "cta_action": "resolution_feedback",
                     }
                 )
@@ -37,9 +43,9 @@ def build_feedback_prompts(ticket, user) -> List[Dict[str, Any]]:
                     "id": "resolution_outcome",
                     "kind": "survey",
                     "priority": 100,
-                    "title": "Did the resolution work?",
+                    "title": "Did this fix it?",
                     "message": "Let us know if this ticket was solved to your satisfaction.",
-                    "cta_label": "Share feedback",
+                    "cta_label": "Confirm outcome",
                     "cta_action": "resolution_feedback",
                 }
             )

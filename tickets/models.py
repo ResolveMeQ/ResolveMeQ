@@ -56,6 +56,7 @@ class Ticket(models.Model):
         ("assigned", "Assigned"),
         ("in_progress", "In Progress"),
         ("pending_clarification", "Pending Clarification"),
+        ("pending_verification", "Pending Verification"),
         ("escalated", "Escalated"),
         ("resolved", "Resolved"),
     ]
@@ -160,6 +161,12 @@ class Ticket(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
     agent_response = models.JSONField(null=True, blank=True, help_text="Response from the AI agent analyzing this ticket")
     agent_processed = models.BooleanField(default=False, help_text="Whether the AI agent has processed this ticket")
+    verification_due_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="When pending_verification auto-confirms by silence if still unanswered.",
+    )
     first_ai_at = models.DateTimeField(
         null=True,
         blank=True,

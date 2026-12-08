@@ -12,7 +12,16 @@ from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
-OPEN_STATUSES = ("new", "open", "pending", "escalated", "in_progress", "assigned", "pending_clarification")
+OPEN_STATUSES = (
+    "new",
+    "open",
+    "pending",
+    "escalated",
+    "in_progress",
+    "assigned",
+    "pending_clarification",
+    "pending_verification",
+)
 CACHE_METRICS = "predictive_routing:metrics"
 
 

@@ -9,7 +9,16 @@ from typing import Any, Dict, List, Optional
 from django.db.models import QuerySet
 from django.utils import timezone
 
-OPEN_STATUSES = ("new", "open", "pending", "escalated", "in_progress", "assigned", "pending_clarification")
+OPEN_STATUSES = (
+    "new",
+    "open",
+    "pending",
+    "escalated",
+    "in_progress",
+    "assigned",
+    "pending_clarification",
+    "pending_verification",
+)
 
 
 def _median(xs: List[float]) -> Optional[float]:

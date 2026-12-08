@@ -89,8 +89,8 @@ class ResolutionLedgerTests(TestCase):
         )
 
     def test_record_ai_closed_on_auto_resolve(self):
-        with patch("tickets.tasks.schedule_resolution_followup") as followup:
-            followup.apply_async = MagicMock()
+        with patch("tickets.tasks.schedule_verification_silence") as silence:
+            silence.apply_async = MagicMock()
             with patch("integrations.notify.notify_user_auto_resolution"):
                 handle_auto_resolve(self.ticket, {"resolution_steps": "reboot"})
         events = list(
@@ -100,7 +100,8 @@ class ResolutionLedgerTests(TestCase):
         )
         self.assertEqual(events, [("ai_closed", "ai")])
         self.ticket.refresh_from_db()
-        self.assertEqual(self.ticket.status, "resolved")
+        self.assertEqual(self.ticket.status, "pending_verification")
+        self.assertIsNotNone(self.ticket.verification_due_at)
 
     def test_record_escalated_on_handle_escalate(self):
         with patch("integrations.notify.notify_escalation"):

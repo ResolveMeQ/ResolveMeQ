@@ -876,7 +876,7 @@ class SlackInteractiveActionView(View):
                     return HttpResponse()
                 elif action_id == "confirm_resolution" and value.startswith("confirm_resolved_"):
                     ticket_id = value.replace("confirm_resolved_", "")
-                    from tickets.models import TicketInteraction
+                    from tickets.verification import confirm_resolution
                     authz = _slack_authorize_ticket_action(
                         action="confirm_resolution",
                         ticket_id=ticket_id,
@@ -887,25 +887,22 @@ class SlackInteractiveActionView(View):
                         _slack_deny_response(response_url, ticket_id=ticket_id, reason=authz.reason)
                         return HttpResponse()
                     ticket = authz.ticket
-                    if (ticket.status or "").lower() != "resolved":
-                        ticket.status = "resolved"
-                        ticket.save(update_fields=["status", "updated_at"])
-                        ticket.sync_to_knowledge_base()
-                    TicketInteraction.objects.create(
-                        ticket=ticket,
-                        user=ticket.user,
-                        interaction_type="feedback",
-                        content="User confirmed auto-resolution via Slack.",
+                    ok, reason = confirm_resolution(
+                        ticket, actor_type="user", channel="slack"
+                    )
+                    text = (
+                        f"✅ Thanks for confirming Ticket #{ticket_id} is resolved."
+                        if ok
+                        else f"Could not confirm Ticket #{ticket_id} ({reason})."
                     )
                     requests.post(response_url, json={
                         "replace_original": False,
-                        "text": f"✅ Thanks for confirming Ticket #{ticket_id} is resolved.",
+                        "text": text,
                     })
                     return HttpResponse()
                 elif action_id == "reopen_ticket" and value.startswith("reopen_"):
                     ticket_id = value.replace("reopen_", "")
-                    from tickets.models import TicketInteraction
-                    from tickets.tasks import handle_escalate
+                    from tickets.verification import reject_resolution
                     authz = _slack_authorize_ticket_action(
                         action="reopen",
                         ticket_id=ticket_id,
@@ -916,21 +913,13 @@ class SlackInteractiveActionView(View):
                         _slack_deny_response(response_url, ticket_id=ticket_id, reason=authz.reason)
                         return HttpResponse()
                     ticket = authz.ticket
-                    ticket.status = "open"
-                    ticket.save(update_fields=["status", "updated_at"])
-                    TicketInteraction.objects.create(
-                        ticket=ticket,
-                        user=ticket.user,
-                        interaction_type="user_message",
-                        content="User reported the issue is still occurring via Slack.",
+                    reject_resolution(
+                        ticket,
+                        actor_type="user",
+                        channel="slack",
+                        reason="User reported the issue is still occurring via Slack.",
+                        escalate=True,
                     )
-                    handle_escalate(ticket, {
-                        "escalation_reason": "User reported issue persists after auto-resolution.",
-                        "reason": "Requested human help",
-                        "priority": "high",
-                        "ledger_event_type": "reopened",
-                        "ledger_actor_type": "user",
-                    })
                     requests.post(response_url, json={
                         "replace_original": False,
                         "text": f"🚨 Ticket #{ticket_id} reopened and escalated for human review.",
@@ -1319,7 +1308,7 @@ def notify_user_agent_response(user_id, ticket_id, agent_response, thread_ts=Non
 
 def notify_user_auto_resolution(user_id, ticket_id, params):
     """
-    Notify user that their ticket was automatically resolved.
+    Notify user that AI proposed a fix and ask: did this fix it?
     """
     inst, slack_channel = _slack_install_and_dm_for_ticket_id(ticket_id)
     if not inst or not slack_channel:
@@ -1330,7 +1319,12 @@ def notify_user_auto_resolution(user_id, ticket_id, params):
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": f"✅ *Ticket #{ticket_id} Auto-Resolved*\n\nYour issue has been automatically resolved by our AI agent!"
+                "text": (
+                    f"✅ *Ticket #{ticket_id} — proposed fix*\n\n"
+                    "Our AI agent applied a resolution. **Did this fix it?** "
+                    "If we don’t hear back, we’ll close it automatically after the verification window "
+                    "(silence is not the same as an explicit confirmation)."
+                ),
             }
         }
     ]
@@ -1364,14 +1358,14 @@ def notify_user_auto_resolution(user_id, ticket_id, params):
         "elements": [
             {
                 "type": "button",
-                "text": {"type": "plain_text", "text": "✅ Issue Resolved"},
+                "text": {"type": "plain_text", "text": "✅ Yes, fixed"},
                 "style": "primary",
                 "value": f"confirm_resolved_{ticket_id}",
                 "action_id": "confirm_resolution"
             },
             {
                 "type": "button",
-                "text": {"type": "plain_text", "text": "❌ Still Having Issues"},
+                "text": {"type": "plain_text", "text": "❌ No, still broken"},
                 "style": "danger",
                 "value": f"reopen_{ticket_id}",
                 "action_id": "reopen_ticket"
@@ -1382,7 +1376,7 @@ def notify_user_auto_resolution(user_id, ticket_id, params):
     payload = {
         "channel": slack_channel,
         "blocks": blocks,
-        "text": f"Ticket #{ticket_id} has been auto-resolved",
+        "text": f"Ticket #{ticket_id}: did this fix it?",
     }
     resp = slack_inst.slack_api_post(inst, "chat.postMessage", payload)
     logger.info("Sent auto-resolution notification: %s", getattr(resp, "text", resp))

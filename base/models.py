@@ -550,6 +550,14 @@ class Team(models.Model):
         help_text=_("MSP hub team when team_kind is msp_client."),
     )
 
+    verification_window_hours = models.PositiveIntegerField(
+        default=48,
+        help_text=_(
+            "Hours to wait for an explicit “did this fix it?” reply before "
+            "auto_confirmed_by_silence (Phase 2). Silence is not confirmation."
+        ),
+    )
+
     created_at = models.DateTimeField(
         _("created at"),
         auto_now_add=True,
