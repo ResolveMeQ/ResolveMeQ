@@ -581,6 +581,17 @@ if ENABLE_SLA_ESCALATION_LADDER:
         "schedule": crontab(minute="*/15"),
     }
 
+# Phase 2: auto_confirmed_by_silence for pending_verification past verification_due_at.
+VERIFICATION_WINDOW_HOURS = int(os.getenv("VERIFICATION_WINDOW_HOURS", "48").strip() or "48")
+ENABLE_VERIFICATION_SILENCE_SWEEP = os.getenv(
+    "ENABLE_VERIFICATION_SILENCE_SWEEP", "true"
+).strip().lower() in ("1", "true", "yes", "")
+if ENABLE_VERIFICATION_SILENCE_SWEEP:
+    CELERY_BEAT_SCHEDULE["verification-silence-sweep"] = {
+        "task": "tickets.tasks.process_due_verifications",
+        "schedule": crontab(minute="*/10"),
+    }
+
 # Optional: token for GET /api/monitoring/health/complete/ (uptime checks without admin JWT)
 MONITORING_HEALTH_SECRET = os.getenv("MONITORING_HEALTH_SECRET", "").strip()
 

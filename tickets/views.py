@@ -1357,7 +1357,7 @@ def _notify_ticket_status_change(ticket, new_status, escalation_msg=None):
 # Allowed ticket statuses; normalize aliases to canonical form for storage
 ALLOWED_TICKET_STATUSES = frozenset([
     "new", "open", "in_progress", "in-progress", "pending_clarification",
-    "escalated", "resolved"
+    "pending_verification", "escalated", "resolved",
 ])
 CANONICAL_STATUS = {
     "in-progress": "in_progress",  # normalize hyphen to underscore
@@ -1370,7 +1370,10 @@ def _normalize_ticket_status(status_val):
         return None, "status is required."
     raw = status_val.strip().lower()
     if raw not in ALLOWED_TICKET_STATUSES:
-        return None, f"status must be one of: new, open, in_progress, pending_clarification, escalated, resolved"
+        return None, (
+            "status must be one of: new, open, in_progress, pending_clarification, "
+            "pending_verification, escalated, resolved"
+        )
     return CANONICAL_STATUS.get(raw, raw), None
 
 
@@ -2124,31 +2127,54 @@ def submit_resolution_feedback(request, ticket_id):
             defaults={'autonomous_action': 'MANUAL'}
         )
         
-        # Update feedback
-        resolution.resolution_confirmed = request.data.get('resolution_confirmed')
-        resolution.satisfaction_score = request.data.get('satisfaction_score')
-        resolution.user_feedback_text = request.data.get('feedback_text', '')
-        resolution.response_received_at = timezone.now()
-        
-        # If user says NOT resolved, reopen ticket
-        if resolution.resolution_confirmed is False:
-            resolution.reopened = True
-            resolution.reopened_at = timezone.now()
-            resolution.reopened_reason = request.data.get('feedback_text', 'User reported issue not resolved')
-            
-            ticket.status = 'escalated'
-            apply_escalated_timestamp(ticket)
-            ticket.save()
-            from tickets.resolution_ledger import record_resolution_event
+        from tickets.verification import confirm_resolution, reject_resolution
 
-            record_resolution_event(
-                ticket=ticket,
-                event_type="reopened",
+        confirmed = request.data.get("resolution_confirmed")
+        satisfaction = request.data.get("satisfaction_score")
+        feedback_text = request.data.get("feedback_text", "") or ""
+
+        if confirmed is False:
+            ok, reason = reject_resolution(
+                ticket,
                 actor_type="user",
-                action_type="FEEDBACK_REOPEN",
-                metadata={"handler": "submit_resolution_feedback"},
+                channel="web",
+                reason=feedback_text or "User reported issue not resolved",
+                escalate=True,
             )
-        
+            ticket.refresh_from_db()
+            resolution.refresh_from_db()
+            return Response({
+                "message": "Feedback received successfully",
+                "ticket_id": ticket_id,
+                "resolution_confirmed": False,
+                "ticket_reopened": True,
+                "verification": reason,
+                "ok": ok,
+            })
+
+        if confirmed is True:
+            ok, reason = confirm_resolution(
+                ticket,
+                actor_type="user",
+                channel="web",
+                feedback_text=feedback_text,
+                satisfaction_score=satisfaction,
+            )
+            ticket.refresh_from_db()
+            resolution.refresh_from_db()
+            return Response({
+                "message": "Feedback received successfully",
+                "ticket_id": ticket_id,
+                "resolution_confirmed": True,
+                "ticket_reopened": False,
+                "verification": reason,
+                "ok": ok,
+            })
+
+        # Satisfaction-only / text without yes/no — keep legacy write path
+        resolution.satisfaction_score = satisfaction
+        resolution.user_feedback_text = feedback_text
+        resolution.response_received_at = timezone.now()
         resolution.save()
         
         return Response({

@@ -332,8 +332,14 @@ def notify_user_agent_response(ticket_id, agent_response, **_kwargs):
 
 
 def notify_user_auto_resolution(ticket_id, params, **_kwargs):
-    body = [_tb(f"✅ Ticket #{ticket_id} Auto-Resolved", weight="Bolder"),
-            _tb("Your issue has been automatically resolved by our AI agent!")]
+    body = [
+        _tb(f"✅ Ticket #{ticket_id} — proposed fix", weight="Bolder"),
+        _tb(
+            "Our AI agent applied a resolution. **Did this fix it?** "
+            "If we don’t hear back, we’ll close it after the verification window "
+            "(silence is not an explicit confirmation)."
+        ),
+    ]
     steps = params.get("resolution_steps") or []
     if isinstance(steps, list) and steps:
         body.append(_tb("**Resolution steps**\n" + "\n".join(f"• {s}" for s in steps)))
@@ -341,10 +347,10 @@ def notify_user_auto_resolution(ticket_id, params, **_kwargs):
     if reasoning:
         body.append(_tb(f"**Why this solution:** {reasoning}"))
     actions = [
-        _submit_action("✅ Issue Resolved", "confirm_resolution", ticket_id, style="positive"),
-        _submit_action("❌ Still Having Issues", "reopen_ticket", ticket_id, style="destructive"),
+        _submit_action("✅ Yes, fixed", "confirm_resolution", ticket_id, style="positive"),
+        _submit_action("❌ No, still broken", "reopen_ticket", ticket_id, style="destructive"),
     ]
-    _send(ticket_id, _card_activity(body, actions, summary=f"Ticket #{ticket_id} auto-resolved"))
+    _send(ticket_id, _card_activity(body, actions, summary=f"Ticket #{ticket_id}: did this fix it?"))
 
 
 def notify_ticket_claimed(ticket_id, agent_name, eta_text="", **_kwargs):
@@ -918,46 +924,38 @@ def _action_feedback_quick(route: dict, value: dict, action: str):
 
 
 def _action_confirm_resolution(route: dict, value: dict):
-    from tickets.models import TicketInteraction
+    from tickets.verification import confirm_resolution
 
     ticket_id = value.get("ticket_id")
     authz = _teams_authorize_ticket_action(action="confirm_resolution", ticket_id=ticket_id, route=route)
     if not authz.allowed or authz.ticket is None:
         return _teams_deny_message(route, ticket_id=ticket_id, reason=authz.reason)
     ticket = authz.ticket
-    if (ticket.status or "").lower() != "resolved":
-        ticket.status = "resolved"
-        ticket.save(update_fields=["status", "updated_at"])
-        ticket.sync_to_knowledge_base()
-    TicketInteraction.objects.create(
-        ticket=ticket, user=ticket.user, interaction_type="feedback", content="User confirmed auto-resolution via Teams.",
+    ok, reason = confirm_resolution(ticket, actor_type="user", channel="teams")
+    msg = (
+        f"✅ Thanks for confirming Ticket #{ticket_id} is resolved."
+        if ok
+        else f"Could not confirm Ticket #{ticket_id} ({reason})."
     )
-    msg = f"✅ Thanks for confirming Ticket #{ticket_id} is resolved."
     _send_raw(route["service_url"], route["conversation_id"], _text_activity(msg))
     return HttpResponse(status=200)
 
 
 def _action_reopen_ticket(route: dict, value: dict):
-    from tickets.models import TicketInteraction
-    from tickets.tasks import handle_escalate
+    from tickets.verification import reject_resolution
 
     ticket_id = value.get("ticket_id")
     authz = _teams_authorize_ticket_action(action="reopen", ticket_id=ticket_id, route=route)
     if not authz.allowed or authz.ticket is None:
         return _teams_deny_message(route, ticket_id=ticket_id, reason=authz.reason)
     ticket = authz.ticket
-    ticket.status = "open"
-    ticket.save(update_fields=["status", "updated_at"])
-    TicketInteraction.objects.create(
-        ticket=ticket, user=ticket.user, interaction_type="user_message", content="User reported the issue is still occurring via Teams.",
+    reject_resolution(
+        ticket,
+        actor_type="user",
+        channel="teams",
+        reason="User reported the issue is still occurring via Teams.",
+        escalate=True,
     )
-    handle_escalate(ticket, {
-        "escalation_reason": "User reported issue persists after auto-resolution.",
-        "reason": "Requested human help",
-        "priority": "high",
-        "ledger_event_type": "reopened",
-        "ledger_actor_type": "user",
-    })
     msg = f"🚨 Ticket #{ticket_id} reopened and escalated for human review."
     _send_raw(route["service_url"], route["conversation_id"], _text_activity(msg))
     return HttpResponse(status=200)

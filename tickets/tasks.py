@@ -338,34 +338,38 @@ def execute_autonomous_action(ticket_id, action, params):
 
 def handle_auto_resolve(ticket, params):
     """
-    Automatically resolve the ticket.
-    Enhanced with action history tracking and follow-up scheduling.
+    Apply an AI resolution and enter pending_verification (Phase 2).
+    Does not mark the ticket resolved until user_confirmed or silence.
     """
     from integrations.notify import notify_user_auto_resolution
     from tickets.models import TicketInteraction
+    from tickets.verification import enter_pending_verification, verification_window_hours_for_team
     
     # Capture state before action
     before_state = {
         'status': ticket.status,
-        'assigned_to_id': ticket.assigned_to.user_id if ticket.assigned_to else None,
+        'assigned_to_id': str(ticket.assigned_to_id) if ticket.assigned_to_id else None,
     }
     
     resolution_steps = params.get("resolution_steps", "No steps provided")
     confidence = ticket.agent_response.get('confidence', 0.0) if isinstance(ticket.agent_response, dict) else 0.0
     reasoning = ticket.agent_response.get('reasoning', '') if isinstance(ticket.agent_response, dict) else ''
+    window_hours = verification_window_hours_for_team(ticket.team)
 
     with transaction.atomic():
-        # Execute action
-        ticket.status = "resolved"
-        ticket.save()
+        ver = enter_pending_verification(
+            ticket,
+            params=params,
+            confidence=confidence if isinstance(confidence, (int, float)) else None,
+            reasoning=reasoning,
+        )
 
-        # Capture state after action
         after_state = {
             'status': ticket.status,
-            'assigned_to_id': ticket.assigned_to.user_id if ticket.assigned_to else None,
+            'assigned_to_id': str(ticket.assigned_to_id) if ticket.assigned_to_id else None,
+            'verification_due_at': ver["verification_due_at"].isoformat(),
         }
 
-        # Record action in history for rollback capability
         ActionHistory.objects.create(
             ticket=ticket,
             action_type='AUTO_RESOLVE',
@@ -378,45 +382,36 @@ def handle_auto_resolve(ticket, params):
             after_state=after_state,
         )
 
-        # Create interaction record
         TicketInteraction.objects.create(
             ticket=ticket,
             user=ticket.user,
             interaction_type="agent_response",
-            content=f"🤖 Auto-resolved by AI Agent.\n\nResolution:\n{resolution_steps}"
+            content=(
+                f"🤖 AI proposed a resolution — awaiting your confirmation "
+                f"(pending verification for ~{window_hours}h).\n\nResolution:\n{resolution_steps}"
+            ),
         )
 
-        # Create resolution tracking for feedback loop
-        TicketResolution.objects.get_or_create(
-            ticket=ticket,
-            defaults={'autonomous_action': 'AUTO_RESOLVE'}
-        )
+        ticket_id = ticket.ticket_id
+        due_at = ver["verification_due_at"]
+        countdown = max(60, int((due_at - timezone.now()).total_seconds()))
 
-        from tickets.resolution_ledger import record_resolution_event
-
-        record_resolution_event(
-            ticket=ticket,
-            event_type="ai_closed",
-            actor_type="ai",
-            confidence=confidence if isinstance(confidence, (int, float)) else None,
-            action_type="AUTO_RESOLVE",
-            metadata={"handler": "handle_auto_resolve"},
-        )
-
-        # Notify user + schedule follow-up only once the writes above are
-        # durably committed (a mid-transaction crash should not notify the
-        # user of a resolution that never actually persisted).
+        # Notify + schedule silence timer only after commit.
         transaction.on_commit(
-            lambda: notify_user_auto_resolution(str(ticket.user.id), ticket.ticket_id, params)
+            lambda: notify_user_auto_resolution(str(ticket.user.id), ticket_id, params)
         )
         transaction.on_commit(
-            lambda: schedule_resolution_followup.apply_async(
-                args=[ticket.ticket_id],
-                countdown=86400  # 24 hours
+            lambda: schedule_verification_silence.apply_async(
+                args=[ticket_id],
+                countdown=countdown,
             )
         )
 
-    logger.info(f"Auto-resolved ticket {ticket.ticket_id} with follow-up scheduled")
+    logger.info(
+        "AI resolution pending verification for ticket %s (due %s)",
+        ticket.ticket_id,
+        due_at,
+    )
     return True
 
 def handle_escalate(ticket, params):
@@ -685,8 +680,8 @@ def check_ticket_followup(ticket_id, original_params):
 @app.task
 def schedule_resolution_followup(ticket_id):
     """
-    Send follow-up message 24 hours after auto-resolve to verify success.
-    This is critical for validating autonomous resolutions actually worked.
+    Legacy 24h reminder. Phase 2 sends the verification prompt immediately on
+    auto-resolve; prefer schedule_verification_silence + beat sweep.
     """
     try:
         ticket = Ticket.objects.get(ticket_id=ticket_id)
@@ -721,6 +716,35 @@ def schedule_resolution_followup(ticket_id):
         logger.error(f"Ticket {ticket_id} not found for follow-up")
     except Exception as e:
         logger.error(f"Error sending follow-up for ticket {ticket_id}: {str(e)}")
+
+
+@app.task(bind=True, max_retries=3, default_retry_delay=60)
+def schedule_verification_silence(self, ticket_id):
+    """
+    Countdown timer: if still pending_verification when due, auto_confirmed_by_silence.
+    Idempotent with the beat sweep (process_due_verifications).
+    """
+    from tickets.verification import auto_confirm_by_silence
+
+    try:
+        ticket = Ticket.objects.get(ticket_id=ticket_id)
+    except Ticket.DoesNotExist:
+        logger.error("Ticket %s not found for verification silence", ticket_id)
+        return False
+
+    ok, reason = auto_confirm_by_silence(ticket)
+    logger.info("Verification silence ticket=%s ok=%s reason=%s", ticket_id, ok, reason)
+    return ok
+
+
+@app.task
+def process_due_verifications():
+    """Celery beat: sweep overdue pending_verification tickets."""
+    from tickets.verification import process_due_verifications as _sweep
+
+    closed = _sweep(limit=200)
+    logger.info("process_due_verifications closed=%s", closed)
+    return closed
 
 
 @app.task

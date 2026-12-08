@@ -16,7 +16,9 @@ from django.utils.dateparse import parse_date, parse_datetime
 from tickets.models import ResolutionEvent, Ticket
 
 CLOSE_EVENT_TYPES = ("ai_closed", "human_closed")
-CONFIRMATION_EVENT_TYPES = ("user_confirmed", "auto_confirmed_by_silence")
+# Explicit confirmation only — silence is reported separately and is not confirmation.
+CONFIRMATION_EVENT_TYPES = ("user_confirmed",)
+SILENCE_EVENT_TYPES = ("auto_confirmed_by_silence",)
 
 
 def _median(xs: List[float]) -> Optional[float]:
@@ -113,6 +115,7 @@ def compute_proof_metrics(ticket_qs: QuerySet) -> Dict[str, Any]:
 
     ai_closed = 0
     ai_closed_and_confirmed = 0
+    ai_closed_auto_confirmed_by_silence = 0
     ai_closed_then_reopened = 0
     ai_closed_stayed_closed = 0
     escalated = 0
@@ -158,16 +161,22 @@ def compute_proof_metrics(ticket_qs: QuerySet) -> Dict[str, Any]:
         else:
             ai_closed_stayed_closed += 1
 
-        # Phase 2: user_confirmed with no intervening reopen after ai_closed
+        # Explicit user_confirmed with no intervening reopen after ai_closed
         confirmed = False
+        silence_confirmed = False
         for e in later:
             if e["event_type"] == "reopened":
                 break
             if e["event_type"] in CONFIRMATION_EVENT_TYPES:
                 confirmed = True
                 break
+            if e["event_type"] in SILENCE_EVENT_TYPES:
+                silence_confirmed = True
+                break
         if confirmed:
             ai_closed_and_confirmed += 1
+        if silence_confirmed:
+            ai_closed_auto_confirmed_by_silence += 1
 
         first_close = next(
             (e for e in events if e["event_type"] in CLOSE_EVENT_TYPES),
@@ -192,6 +201,7 @@ def compute_proof_metrics(ticket_qs: QuerySet) -> Dict[str, Any]:
         "no_ledger_data": no_ledger_data,
         "ai_closed": ai_closed,
         "ai_closed_and_confirmed": ai_closed_and_confirmed,
+        "ai_closed_auto_confirmed_by_silence": ai_closed_auto_confirmed_by_silence,
         "ai_closed_then_reopened": ai_closed_then_reopened,
         "ai_closed_stayed_closed": ai_closed_stayed_closed,
         "strict_ai_closed_and_stayed_closed_rate_percent": strict_rate,
@@ -203,8 +213,9 @@ def compute_proof_metrics(ticket_qs: QuerySet) -> Dict[str, Any]:
         "median_seconds_to_resolution": _median(seconds_to_resolution),
         "ledger_start_at": ledger_start.isoformat() if ledger_start else None,
         "notes": {
-            "confirmation_writers": "Phase 2 — user_confirmed / auto_confirmed_by_silence are zero until verification workflow ships",
+            "confirmation_writers": "Phase 2 — user_confirmed and auto_confirmed_by_silence are written by the verification workflow",
             "silence_is_not_confirmation": True,
+            "ai_closed_and_confirmed_excludes_silence": True,
             "no_historical_backfill": True,
             "legacy_deflection": "Use outcome-metrics deflection_rate_percent (legacy); not a proof metric",
         },
