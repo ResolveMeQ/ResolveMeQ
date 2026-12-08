@@ -26,6 +26,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 ENV DJANGO_SETTINGS_MODULE=resolvemeq.settings
 RUN DB_NAME=build DB_USER=build DB_PASSWORD=build DB_HOST=127.0.0.1 DB_PORT=5432 \
     SECRET_KEY=collectstatic-build-not-secret \
+    ENABLE_FIELD_ENCRYPTION=false \
+    ALLOWED_HOSTS=localhost \
     python manage.py collectstatic --noinput --clear
 
 # Create non-root user
