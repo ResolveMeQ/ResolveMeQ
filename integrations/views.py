@@ -33,6 +33,7 @@ from integrations.channel_authorization import (
     authorize_or_deny,
     find_linked_slack_user,
 )
+from integrations.channel_rate_limit import allow_channel_request, rate_limited_response
 from integrations.models import SlackToken
 
 logger = logging.getLogger(__name__)
@@ -336,6 +337,10 @@ def slack_events(request):
             response['Content-Type'] = 'application/json; charset=utf-8'
             return response
 
+        team_id = _slack_team_id_from_payload(payload) or "unknown"
+        if not allow_channel_request(channel="slack_events", bucket=team_id):
+            return rate_limited_response()
+
         event = payload.get("event", {})
         # Acknowledge events without auto-replying. Ticket intake uses /resolvemeq and interactivity.
         if event.get("type") in {"app_mention", "message"} and not event.get("bot_id"):
@@ -552,6 +557,9 @@ def slack_slash_command(request):
     if request.method == "POST":
         if not verify_slack_request(request):
             return HttpResponse(status=403)
+        team_id = request.POST.get("team_id") or "unknown"
+        if not allow_channel_request(channel="slack_commands", bucket=team_id):
+            return rate_limited_response()
         command = request.POST.get("command")
         text = request.POST.get("text", "").strip().lower()
         trigger_id = request.POST.get("trigger_id")
@@ -708,6 +716,9 @@ def slack_modal_submission(request):
         if not verify_slack_request(request):
             return HttpResponse(status=403)
         payload = json.loads(request.POST.get("payload", "{}"))
+        team_id = _slack_team_id_from_payload(payload) or "unknown"
+        if not allow_channel_request(channel="slack_modal", bucket=team_id):
+            return rate_limited_response()
         return _slack_modal_payload_view_submission(payload)
     return HttpResponse(status=405)
 
@@ -729,7 +740,10 @@ class SlackInteractiveActionView(View):
         import logging
         logger = logging.getLogger(__name__)
         if not verify_slack_request(request):
-            logger.warning("Slack interactive POST forbidden: signature verification failed. Headers: %s, Body: %s", dict(request.headers), request.body)
+            logger.warning(
+                "Slack interactive POST forbidden: signature verification failed "
+                "(body and auth headers omitted)."
+            )
             return HttpResponse(status=403)
         try:
             payload = json.loads(request.POST.get("payload", "{}"))
@@ -737,6 +751,10 @@ class SlackInteractiveActionView(View):
             return HttpResponse(status=400)
         payload_type = payload.get("type")
         slack_team_id = _slack_team_id_from_payload(payload)
+        if not allow_channel_request(
+            channel="slack_actions", bucket=slack_team_id or "unknown"
+        ):
+            return rate_limited_response()
         inst_workspace = slack_inst.get_installation_for_slack_team(slack_team_id)
         # Handle block_actions (button/select)
         if payload_type == "block_actions":

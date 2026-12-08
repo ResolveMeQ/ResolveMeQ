@@ -27,6 +27,7 @@ from integrations.channel_authorization import (
     authorize_or_deny,
     find_linked_teams_user,
 )
+from integrations.channel_rate_limit import allow_channel_request, rate_limited_response
 from integrations.models import TeamsInstallation, TeamsLinkCode
 
 logger = logging.getLogger(__name__)
@@ -484,6 +485,11 @@ def teams_messages(request):
     auth_header = request.headers.get("Authorization", "")
     if not verify_teams_request(body, auth_header):
         return HttpResponse(status=401)
+
+    channel_data = body.get("channelData") or {}
+    tenant_id = (channel_data.get("tenant") or {}).get("id") or "unknown"
+    if not allow_channel_request(channel="teams_messages", bucket=tenant_id):
+        return rate_limited_response()
 
     activity_type = body.get("type")
     if activity_type == "message":

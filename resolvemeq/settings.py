@@ -334,6 +334,11 @@ SLACK_CLIENT_ID = os.getenv("SLACK_CLIENT_ID")
 SLACK_CLIENT_SECRET = os.getenv("SLACK_CLIENT_SECRET")
 SLACK_SIGNING_SECRET = os.getenv("SLACK_SIGNING_SECRET")
 SLACK_REDIRECT_URI = os.getenv("SLACK_REDIRECT_URI")
+# Inbound Slack/Teams webhook rate limits (per install/tenant bucket, after auth).
+CHANNEL_INBOUND_RATE_LIMIT = int(os.getenv("CHANNEL_INBOUND_RATE_LIMIT", "120") or 120)
+CHANNEL_INBOUND_RATE_WINDOW_SECONDS = int(
+    os.getenv("CHANNEL_INBOUND_RATE_WINDOW_SECONDS", "60") or 60
+)
 # Bot token scopes for oauth.v2/authorize (comma-separated)
 SLACK_BOT_SCOPES = os.getenv(
     "SLACK_BOT_SCOPES",
