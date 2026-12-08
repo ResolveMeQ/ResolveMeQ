@@ -626,8 +626,9 @@ REST_FRAMEWORK = {
 }
 
 SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(days=30),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=75),
+    # Phase 0: short-lived access; refresh lifetime addressed with rotation in a follow-up commit.
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=30),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=14),
 }
 
 AUTH_USER_MODEL = 'base.User'
