@@ -38,6 +38,7 @@ from .views import (
     agent_recommendations,
     rollback_action,
     action_history,
+    policy_executions,
     submit_resolution_feedback,
     resolution_analytics,
 )
@@ -122,6 +123,7 @@ urlpatterns = [
     # Rollback and feedback endpoints
     path("actions/<uuid:action_history_id>/rollback/", rollback_action, name="rollback-action"),
     path("<int:ticket_id>/action-history/", action_history, name="action-history"),
+    path("<int:ticket_id>/policy-executions/", policy_executions, name="policy-executions"),
     path("<int:ticket_id>/resolution-feedback/", submit_resolution_feedback, name="submit-resolution-feedback"),
     path("resolution-analytics/", resolution_analytics, name="resolution-analytics"),
     

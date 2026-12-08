@@ -30,9 +30,11 @@ def user_can_dry_run_rule(user, rule: Rule) -> bool:
     return False
 
 
-def rules_queryset_for_user(user):
+def rules_queryset_for_user(user, team_id=None):
     if not user or not user.is_authenticated:
         return Rule.objects.none()
+    if team_id:
+        return Rule.objects.filter(Q(team_id=team_id) | Q(team__isnull=True))
     tid = active_team_id_for_user(user)
     if getattr(user, "is_staff", False):
         return Rule.objects.all()

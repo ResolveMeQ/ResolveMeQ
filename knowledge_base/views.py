@@ -170,9 +170,16 @@ def _article_queryset_for_request(request):
     qs = KnowledgeBaseArticle.objects.all()
     if not request.user.is_authenticated:
         return qs.filter(is_published=True, team__isnull=True)
-    from tickets.scoping import active_team_id_for_user
+    from tickets.scoping import (
+        active_team_id_for_user,
+        explicit_team_id_from_request,
+        user_belongs_to_team,
+    )
 
-    tid = active_team_id_for_user(request.user)
+    explicit = explicit_team_id_from_request(request)
+    if explicit and not user_belongs_to_team(request.user, explicit):
+        return qs.filter(is_published=True, team__isnull=True)
+    tid = explicit or active_team_id_for_user(request.user)
     if tid:
         return qs.filter(Q(team_id=tid) | Q(team__isnull=True))
     return qs.filter(Q(team__isnull=True) | Q(author=request.user))

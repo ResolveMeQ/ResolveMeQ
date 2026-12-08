@@ -7,7 +7,12 @@ from rest_framework.permissions import IsAuthenticated
 
 from base.models import Team
 from tickets.models import Ticket
-from tickets.scoping import active_team_id_for_user, user_can_access_ticket
+from tickets.scoping import (
+    active_team_id_for_user,
+    explicit_team_id_from_request,
+    user_belongs_to_team,
+    user_can_access_ticket,
+)
 
 from .models import Workflow, WorkflowStep, WorkflowTemplate
 from .scoping import user_can_access_workflow, user_can_claim_step, workflows_queryset_for_user
@@ -127,7 +132,12 @@ def workflow_list_create(request):
     POST: start a workflow from a template. Body: {"template_id": <id>, "ticket_id": <id, optional>}.
     """
     if request.method == "GET":
-        qs = workflows_queryset_for_user(request.user).select_related("template", "ticket").prefetch_related("steps")
+        explicit = explicit_team_id_from_request(request)
+        if explicit and not user_belongs_to_team(request.user, explicit):
+            return Response({"error": "You are not a member of this workspace."}, status=403)
+        qs = workflows_queryset_for_user(
+            request.user, team_id=explicit or None
+        ).select_related("template", "ticket").prefetch_related("steps")
         ticket_id = request.query_params.get("ticket")
         if ticket_id:
             qs = qs.filter(ticket_id=ticket_id)
@@ -179,7 +189,10 @@ def assignee_roles(request):
 @permission_classes([IsAuthenticated])
 def workflow_templates(request):
     """Templates available to the caller's active team: global (team=None) + team-specific."""
-    tid = active_team_id_for_user(request.user)
+    explicit = explicit_team_id_from_request(request)
+    if explicit and not user_belongs_to_team(request.user, explicit):
+        return Response({"error": "You are not a member of this workspace."}, status=403)
+    tid = explicit or active_team_id_for_user(request.user)
     qs = WorkflowTemplate.objects.filter(Q(team__isnull=True) | Q(team_id=tid)) if tid else WorkflowTemplate.objects.filter(team__isnull=True)
     return Response({
         "templates": [

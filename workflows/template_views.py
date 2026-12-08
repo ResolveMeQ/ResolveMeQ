@@ -5,7 +5,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from base.models import Team
-from tickets.scoping import active_team_id_for_user
+from tickets.scoping import active_team_id_for_user, explicit_team_id_from_request, user_belongs_to_team
 
 from .models import WorkflowTemplate
 from .template_scoping import user_can_edit_template, user_can_manage_templates
@@ -27,8 +27,8 @@ def _template_to_dict(template, *, can_edit: bool) -> dict:
     }
 
 
-def _templates_queryset_for_user(user):
-    tid = active_team_id_for_user(user)
+def _templates_queryset_for_user(user, team_id=None):
+    tid = team_id or active_team_id_for_user(user)
     if tid:
         return WorkflowTemplate.objects.filter(Q(team__isnull=True) | Q(team_id=tid))
     return WorkflowTemplate.objects.filter(team__isnull=True)
@@ -42,10 +42,13 @@ def template_manage_list_create(request):
     POST: create a team-scoped template (team owner) or global (staff only).
     """
     can_manage = user_can_manage_templates(request.user)
-    tid = active_team_id_for_user(request.user)
+    explicit = explicit_team_id_from_request(request)
+    if explicit and not user_belongs_to_team(request.user, explicit):
+        return Response({"error": "You are not a member of this workspace."}, status=403)
+    tid = explicit or active_team_id_for_user(request.user)
 
     if request.method == "GET":
-        qs = _templates_queryset_for_user(request.user).order_by("name")
+        qs = _templates_queryset_for_user(request.user, team_id=explicit or None).order_by("name")
         return Response({
             "can_manage": can_manage,
             "templates": [

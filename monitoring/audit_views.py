@@ -13,7 +13,7 @@ from base.models import Team
 from monitoring.audit import audit_from_request
 from monitoring.audit_scoping import audit_queryset_for_user, user_can_view_audit
 from monitoring.models import ComplianceAuditEvent
-from tickets.scoping import active_team_id_for_user
+from tickets.scoping import active_team_id_for_user, explicit_team_id_from_request, user_belongs_to_team
 
 
 def _event_to_dict(event: ComplianceAuditEvent) -> dict:
@@ -40,7 +40,10 @@ def _parse_since_until(request):
 
 
 def _filtered_events(request):
-    qs = audit_queryset_for_user(request.user)
+    explicit = explicit_team_id_from_request(request)
+    if explicit and not user_belongs_to_team(request.user, explicit):
+        return None
+    qs = audit_queryset_for_user(request.user, team_id=explicit or None)
     event_type = (request.GET.get("event_type") or "").strip()
     if event_type:
         qs = qs.filter(event_type=event_type)
@@ -62,6 +65,8 @@ def audit_events(request):
     limit = min(int(request.GET.get("limit", 50)), 200)
     offset = max(int(request.GET.get("offset", 0)), 0)
     qs = _filtered_events(request)
+    if qs is None:
+        return Response({"error": "You are not a member of this workspace."}, status=403)
     total = qs.count()
     events = qs[offset : offset + limit]
     return Response({
@@ -81,7 +86,10 @@ def audit_export(request):
         return Response({"error": "You do not have permission to export the compliance audit log."}, status=403)
 
     export_fmt = (request.GET.get("export_format") or request.GET.get("format") or "csv").lower()
-    qs = _filtered_events(request).order_by("created_at")
+    qs = _filtered_events(request)
+    if qs is None:
+        return Response({"error": "You are not a member of this workspace."}, status=403)
+    qs = qs.order_by("created_at")
     events = list(qs[:10000])
 
     tid = active_team_id_for_user(request.user)

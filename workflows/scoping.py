@@ -50,11 +50,11 @@ def user_can_access_workflow(user, workflow):
     return bool(tid) and workflow.team_id is not None and str(workflow.team_id) == str(tid)
 
 
-def workflows_queryset_for_user(user):
+def workflows_queryset_for_user(user, team_id=None):
     """Queryset of workflows visible to this user (ticket-linked + standalone, own team only)."""
     if not user or not user.is_authenticated:
         return Workflow.objects.none()
-    tid = active_team_id_for_user(user)
+    tid = team_id or active_team_id_for_user(user)
     if not tid:
         return Workflow.objects.none()
     return Workflow.objects.filter(Q(team_id=tid) | Q(ticket__team_id=tid))

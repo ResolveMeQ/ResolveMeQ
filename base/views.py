@@ -694,11 +694,49 @@ class InAppNotificationMarkAllReadView(GenericAPIView):
 
 
 # User Management Views
+_PRIVILEGED_USER_FIELDS = ("is_staff", "is_superuser", "is_platform_agent")
+
+
+def _users_for_request(request):
+    """Colleagues, narrowed to team_id when the client names a workspace they belong to."""
+    from rest_framework.exceptions import PermissionDenied
+    from tickets.scoping import explicit_team_id_from_request, user_belongs_to_team
+
+    qs = _users_sharing_a_team(request.user)
+    explicit = explicit_team_id_from_request(request)
+    if not explicit:
+        return qs.order_by("email")
+    if not user_belongs_to_team(request.user, explicit):
+        raise PermissionDenied("You are not a member of this workspace.")
+    return qs.filter(Q(teams__pk=explicit) | Q(owned_teams__pk=explicit)).distinct().order_by("email")
+
+
+def _users_sharing_a_team(user):
+    """The caller plus people who share a team they own or belong to. Never every account."""
+    from base.models import Team
+
+    if not user or not user.is_authenticated:
+        return User.objects.none()
+    my_teams = Team.objects.filter(Q(owner=user) | Q(members=user)).values_list("pk", flat=True)
+    return User.objects.filter(
+        Q(pk=user.pk) | Q(owned_teams__pk__in=my_teams) | Q(teams__pk__in=my_teams)
+    ).distinct()
+
+
+def _strip_privileged_user_fields(serializer):
+    for field in _PRIVILEGED_USER_FIELDS:
+        serializer.validated_data.pop(field, None)
+
+
 class UserListView(generics.ListAPIView):
-    """List all users (e.g. for admin)."""
-    queryset = User.objects.all()
+    """People in the caller's workspaces. Not a global directory."""
     serializer_class = UserManagementSerializer
     permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return User.objects.none()
+        return _users_for_request(self.request)
 
 
 class TeamMembersListView(generics.ListAPIView):
@@ -707,12 +745,7 @@ class TeamMembersListView(generics.ListAPIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
-        from base.models import Team
-        user = self.request.user
-        my_teams = Team.objects.filter(Q(owner=user) | Q(members=user)).values_list('pk', flat=True)
-        return User.objects.filter(
-            Q(owned_teams__pk__in=my_teams) | Q(teams__pk__in=my_teams)
-        ).distinct().order_by('email')
+        return _users_for_request(self.request)
 
 
 class MentionSuggestionsView(GenericAPIView):
@@ -761,44 +794,69 @@ class MentionSuggestionsView(GenericAPIView):
 
 class UserDetailView(generics.RetrieveUpdateAPIView):
     """Get or update user details (team owner may set member ops_role)."""
-    queryset = User.objects.all()
     serializer_class = UserManagementSerializer
     permission_classes = [permissions.IsAuthenticated]
 
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return User.objects.none()
+        return _users_sharing_a_team(self.request.user)
+
     def perform_update(self, serializer):
+        _strip_privileged_user_fields(serializer)
         target = self.get_object()
         actor = self.request.user
         if target.pk != actor.pk:
-            if "profile" in serializer.validated_data and "ops_role" in serializer.validated_data.get("profile", {}):
-                from base.models import Team
-                from base.team_permissions import user_can_manage_team_members
+            from base.models import Team
+            from base.team_permissions import user_can_manage_team_members
+            from rest_framework.exceptions import PermissionDenied
 
-                member_teams = Team.objects.filter(members=target)
-                if not any(user_can_manage_team_members(actor, team) for team in member_teams):
-                    from rest_framework.exceptions import PermissionDenied
-
-                    raise PermissionDenied("Only a workspace owner or admin can set a member's ops role.")
+            shared = Team.objects.filter(Q(members=target) | Q(owner=target)).filter(
+                Q(members=actor) | Q(owner=actor)
+            )
+            if not any(user_can_manage_team_members(actor, team) for team in shared):
+                raise PermissionDenied("Only a workspace owner or admin can edit another person.")
         serializer.save()
 
 
 class UserCreateView(generics.CreateAPIView):
-    """Create new user (admin only)"""
-    queryset = User.objects.all()
+    """Create new user (Django staff only). MSP owners invite teammates instead."""
+    queryset = User.objects.none()
     serializer_class = RegisterSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAdminUser]
 
 
 class UserUpdateView(generics.UpdateAPIView):
-    """Update user"""
-    queryset = User.objects.all()
+    """Update a user who shares a workspace. Cannot grant staff or platform-agent."""
     serializer_class = UserManagementSerializer
     permission_classes = [permissions.IsAuthenticated]
 
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return User.objects.none()
+        return _users_sharing_a_team(self.request.user)
+
+    def perform_update(self, serializer):
+        _strip_privileged_user_fields(serializer)
+        target = self.get_object()
+        actor = self.request.user
+        if target.pk != actor.pk:
+            from base.models import Team
+            from base.team_permissions import user_can_manage_team_members
+            from rest_framework.exceptions import PermissionDenied
+
+            shared = Team.objects.filter(Q(members=target) | Q(owner=target)).filter(
+                Q(members=actor) | Q(owner=actor)
+            )
+            if not any(user_can_manage_team_members(actor, team) for team in shared):
+                raise PermissionDenied("Only a workspace owner or admin can edit another person.")
+        serializer.save()
+
 
 class UserDeleteView(generics.DestroyAPIView):
-    """Delete user"""
+    """Delete a user account. Django staff only."""
     queryset = User.objects.all()
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAdminUser]
 
 
 # ============= Team Management Views =============
