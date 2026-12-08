@@ -216,6 +216,82 @@ class ChannelAuthzUnitTests(TestCase):
         self.assertEqual(ev.metadata.get("reason"), "team_mismatch")
         self.assertNotIn("body", ev.metadata)
 
+    def test_matrix_for_every_ticket_id_action(self):
+        """Foreign / unauthorized / reporter / null-team / unlinked for each action."""
+        from integrations.channel_authorization import ALL_CHANNEL_TICKET_ACTIONS
+
+        access_ok = {"resolve", "escalate", "ask_again"}
+        reporter_only = {"confirm_resolution", "reopen", "feedback", "clarify"}
+        self.assertEqual(ALL_CHANNEL_TICKET_ACTIONS, access_ok | reporter_only)
+
+        for action in sorted(ALL_CHANNEL_TICKET_ACTIONS):
+            foreign = authorize_channel_ticket_action(
+                channel="slack",
+                action=action,
+                ticket_id=self.foreign_ticket.ticket_id,
+                actor=self.reporter,
+                installation_team=self.team,
+            )
+            self.assertFalse(foreign.allowed, action)
+            self.assertEqual(foreign.reason, "team_mismatch", action)
+
+            outsider = authorize_channel_ticket_action(
+                channel="teams",
+                action=action,
+                ticket_id=self.ticket.ticket_id,
+                actor=self.outsider,
+                installation_team=self.team,
+            )
+            self.assertFalse(outsider.allowed, action)
+            # Same-team unauthorized: portal access denied, or reporter-only gate.
+            self.assertIn(
+                outsider.reason,
+                {"access_denied", "reporter_only"},
+                action,
+            )
+
+            null_team = authorize_channel_ticket_action(
+                channel="slack",
+                action=action,
+                ticket_id=self.null_team_ticket.ticket_id,
+                actor=self.reporter,
+                installation_team=self.team,
+            )
+            self.assertFalse(null_team.allowed, action)
+            self.assertEqual(null_team.reason, "ticket_team_null", action)
+
+            unlinked = authorize_channel_ticket_action(
+                channel="slack",
+                action=action,
+                ticket_id=self.ticket.ticket_id,
+                actor=None,
+                installation_team=self.team,
+            )
+            self.assertFalse(unlinked.allowed, action)
+            self.assertEqual(unlinked.reason, "unlinked_user", action)
+
+            reporter = authorize_channel_ticket_action(
+                channel="slack",
+                action=action,
+                ticket_id=self.ticket.ticket_id,
+                actor=self.reporter,
+                installation_team=self.team,
+            )
+            self.assertTrue(reporter.allowed, action)
+
+            member = authorize_channel_ticket_action(
+                channel="slack",
+                action=action,
+                ticket_id=self.ticket.ticket_id,
+                actor=self.member,
+                installation_team=self.team,
+            )
+            if action in access_ok:
+                self.assertTrue(member.allowed, action)
+            else:
+                self.assertFalse(member.allowed, action)
+                self.assertEqual(member.reason, "reporter_only", action)
+
 
 @override_settings(
     TEAMS_APP_ID="test-app-id",
