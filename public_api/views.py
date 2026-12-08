@@ -166,6 +166,7 @@ def public_ticket_create(request):
         issue_type=compose_issue_type(issue_type, urgency),
         description=description,
         category=category,
+        source="api",
         tags=tags,
     )
     return Response({"ticket": _ticket_to_public(ticket)}, status=201)

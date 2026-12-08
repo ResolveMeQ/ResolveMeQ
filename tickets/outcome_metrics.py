@@ -149,7 +149,10 @@ def compute_outcome_metrics(queryset: QuerySet) -> Dict[str, Any]:
         "sample_size": len(rows),
         "median_seconds_to_first_ai": _median(deltas),
         "pct_resolved_without_escalation": pct_resolved_no_esc,
+        # Legacy deflection — not a proof metric. Prefer GET /api/tickets/proof-report/.
         "deflection_rate_percent": deflection_rate,
+        "legacy_deflection_rate_percent": deflection_rate,
+        "deflection_metric_label": "legacy_deflection",
         "agent_processed_count": len(agent_processed),
         "by_team": by_team_out,
     }

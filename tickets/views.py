@@ -293,6 +293,68 @@ def advanced_analytics(request):
     return Response(compute_advanced_analytics(ticket_qs=ticket_qs, workflow_qs=wf_qs))
 
 
+def _proof_report_queryset(request):
+    from .proof_metrics import filter_ticket_cohort, parse_report_range
+
+    from_dt, to_dt = parse_report_range(
+        request.GET.get("from") or request.GET.get("date_from"),
+        request.GET.get("to") or request.GET.get("date_to"),
+    )
+    source = (request.GET.get("source") or "").strip() or None
+    category = (request.GET.get("category") or "").strip() or None
+    if source and source not in {c[0] for c in Ticket.SOURCE_CHOICES}:
+        return None, Response({"error": f"Invalid source: {source}"}, status=400)
+    if category and category not in {c[0] for c in Ticket.CATEGORY_CHOICES}:
+        return None, Response({"error": f"Invalid category: {category}"}, status=400)
+    qs = filter_ticket_cohort(
+        _tickets_for_user(request),
+        from_dt=from_dt,
+        to_dt=to_dt,
+        source=source,
+        category=category,
+    )
+    return qs, None
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def proof_report(request):
+    """
+    Team-scoped proof report from the ResolutionEvent ledger.
+    Silence is not confirmation. Confirmation metrics are zero until Phase 2.
+    """
+    from .proof_metrics import compute_proof_metrics
+
+    qs, err = _proof_report_queryset(request)
+    if err is not None:
+        return err
+    payload = compute_proof_metrics(qs)
+    payload["filters"] = {
+        "from": request.GET.get("from") or request.GET.get("date_from"),
+        "to": request.GET.get("to") or request.GET.get("date_to"),
+        "source": request.GET.get("source") or None,
+        "category": request.GET.get("category") or None,
+    }
+    return Response(payload)
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def proof_report_export(request):
+    """CSV export of the same cohort as proof_report."""
+    from django.http import HttpResponse
+
+    from .proof_metrics import render_proof_report_csv
+
+    qs, err = _proof_report_queryset(request)
+    if err is not None:
+        return err
+    body = render_proof_report_csv(qs)
+    response = HttpResponse(body, content_type="text/csv")
+    response["Content-Disposition"] = 'attachment; filename="resolvemeq-proof-report.csv"'
+    return response
+
+
 @api_view(['POST'])
 @permission_classes([IsAuthenticatedOrAgent])
 @throttle_classes([AgentActionThrottle])
@@ -567,6 +629,7 @@ def create_ticket(request):
                 issue_type=issue_type,
                 description=v.get("description"),
                 category=v.get("category", "other"),
+                source="web",
                 screenshot=uploaded_screenshot_url or v.get("screenshot"),
                 reported_platform=v.get("reported_platform"),
                 tags=v.get("tags") or [],
@@ -1100,6 +1163,15 @@ def escalate_ticket(request, ticket_id):
         interaction_type="user_message",
         content=content
     )
+    from tickets.resolution_ledger import record_resolution_event
+
+    record_resolution_event(
+        ticket=ticket,
+        event_type="escalated",
+        actor_type="human",
+        action_type="USER_ESCALATE",
+        metadata={"handler": "escalate_ticket", "reason": reason_text},
+    )
     msg = build_escalation_message(ticket, priority, reason_text)
     from .notifications import run_full_escalation_notifications
 
@@ -1356,6 +1428,26 @@ def update_ticket_status(request, ticket_id):
             before_state={"status": previous_status},
             after_state={"status": canonical},
         )
+        from tickets.resolution_ledger import record_resolution_event
+
+        is_agent = bool(request.auth and not (request.user and request.user.is_authenticated))
+        record_resolution_event(
+            ticket=ticket,
+            event_type="ai_closed" if is_agent else "human_closed",
+            actor_type="ai" if is_agent else "human",
+            action_type="MANUAL_RESOLVE",
+            metadata={"handler": "update_ticket_status", "previous_status": previous_status},
+        )
+    elif canonical == "escalated" and previous_status != "escalated":
+        from tickets.resolution_ledger import record_resolution_event
+
+        record_resolution_event(
+            ticket=ticket,
+            event_type="escalated",
+            actor_type="human",
+            action_type="STATUS_ESCALATE",
+            metadata={"handler": "update_ticket_status", "previous_status": previous_status},
+        )
     if previous_status != canonical:
         _notify_ticket_status_change(ticket, canonical)
         dispatch_ticket_status_emails(ticket, previous_status, canonical)
@@ -1471,7 +1563,36 @@ def bulk_update_tickets(request):
         return Response({"error": "ticket_ids must be integers."}, status=400)
     if not filtered:
         return Response({"message": "No tickets updated.", "updated": 0})
-    Ticket.objects.filter(ticket_id__in=filtered).update(status=status_val)
+    from tickets.resolution_ledger import record_resolution_event
+
+    qs = Ticket.objects.filter(ticket_id__in=filtered)
+    if status_val == "resolved":
+        for ticket in qs.exclude(status="resolved"):
+            previous = ticket.status
+            ticket.status = status_val
+            ticket.save(update_fields=["status", "updated_at"])
+            record_resolution_event(
+                ticket=ticket,
+                event_type="human_closed",
+                actor_type="human",
+                action_type="BULK_RESOLVE",
+                metadata={"handler": "bulk_update_tickets", "previous_status": previous},
+            )
+    elif status_val == "escalated":
+        for ticket in qs.exclude(status="escalated"):
+            previous = ticket.status
+            ticket.status = status_val
+            apply_escalated_timestamp(ticket)
+            ticket.save()
+            record_resolution_event(
+                ticket=ticket,
+                event_type="escalated",
+                actor_type="human",
+                action_type="BULK_ESCALATE",
+                metadata={"handler": "bulk_update_tickets", "previous_status": previous},
+            )
+    else:
+        qs.update(status=status_val)
     return Response({"message": f"Updated {len(filtered)} tickets to {status_val}.", "updated": len(filtered)})
 
 @api_view(["GET"])
@@ -2018,6 +2139,15 @@ def submit_resolution_feedback(request, ticket_id):
             ticket.status = 'escalated'
             apply_escalated_timestamp(ticket)
             ticket.save()
+            from tickets.resolution_ledger import record_resolution_event
+
+            record_resolution_event(
+                ticket=ticket,
+                event_type="reopened",
+                actor_type="user",
+                action_type="FEEDBACK_REOPEN",
+                metadata={"handler": "submit_resolution_feedback"},
+            )
         
         resolution.save()
         

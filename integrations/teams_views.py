@@ -757,6 +757,7 @@ def _submit_ticket_creation(route: dict, value: dict):
         issue_type=compose_issue_type(subject, value.get("urgency")),
         description=value.get("description") or "",
         category=value.get("category") or "other",
+        source="teams",
         status="new",
     )
     _send_raw(route["service_url"], route["conversation_id"], _text_activity(
@@ -773,6 +774,19 @@ def _action_resolve_ticket(route: dict, value: dict):
     ticket = authz.ticket
     ticket.status = "resolved"
     ticket.save(update_fields=["status", "updated_at"])
+    from tickets.resolution_ledger import record_resolution_event
+
+    actor = authz.actor
+    actor_type = (
+        "user" if actor and ticket.user_id == getattr(actor, "id", None) else "human"
+    )
+    record_resolution_event(
+        ticket=ticket,
+        event_type="human_closed",
+        actor_type=actor_type,
+        action_type="TEAMS_RESOLVE",
+        metadata={"channel": "teams"},
+    )
     actions = [
         _submit_action("👍 Helpful", "feedback_positive", ticket_id, style="positive"),
         _submit_action("👎 Not Helpful", "feedback_negative", ticket_id),
@@ -840,6 +854,8 @@ def _action_escalate_ticket(route: dict, value: dict):
             handle_escalate(ticket, {
                 "escalation_reason": "User requested escalation via Teams.",
                 "reason": "Requested human help",
+                "ledger_actor_type": "user",
+                "ledger_event_type": "escalated",
             })
             msg = f"🚨 Ticket #{ticket_id} has been escalated. An IT admin will review it shortly."
     except Exception as exc:
@@ -939,6 +955,8 @@ def _action_reopen_ticket(route: dict, value: dict):
         "escalation_reason": "User reported issue persists after auto-resolution.",
         "reason": "Requested human help",
         "priority": "high",
+        "ledger_event_type": "reopened",
+        "ledger_actor_type": "user",
     })
     msg = f"🚨 Ticket #{ticket_id} reopened and escalated for human review."
     _send_raw(route["service_url"], route["conversation_id"], _text_activity(msg))

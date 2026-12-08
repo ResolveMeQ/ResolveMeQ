@@ -52,14 +52,14 @@ class TicketSerializer(serializers.ModelSerializer):
             'ticket_id', 'team', 'team_name', 'user', 'reporter_name', 'is_internal_request',
             'issue_type', 'status', 'description', 'screenshot',
             'reported_platform',
-            'assigned_to', 'assigned_to_name', 'category', 'tags', 'created_at', 'updated_at',
+            'assigned_to', 'assigned_to_name', 'category', 'source', 'tags', 'created_at', 'updated_at',
             'agent_response', 'agent_processed',
             'first_ai_at', 'escalated_at', 'awaiting_response_from', 'last_message_at', 'last_message_by',
             'escalation_priority', 'claimed_at', 'sla_due_at', 'external_references',
             'duplicate_of', 'duplicates', 'incident', 'incident_tickets',
         ]
         read_only_fields = [
-            'ticket_id', 'team', 'created_at', 'updated_at', 'agent_response', 'agent_processed',
+            'ticket_id', 'team', 'source', 'created_at', 'updated_at', 'agent_response', 'agent_processed',
             'first_ai_at', 'escalated_at', 'awaiting_response_from', 'last_message_at', 'last_message_by',
             'escalation_priority', 'claimed_at', 'sla_due_at', 'duplicate_of', 'duplicates',
             'incident', 'incident_tickets',

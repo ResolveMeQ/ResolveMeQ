@@ -54,6 +54,7 @@ def create_billing_support_ticket(
         issue_type=issue_type,
         description=desc,
         category="billing_account",
+        source="web",
         status="escalated",
         awaiting_response_from="support",
         tags=["billing_support"],
