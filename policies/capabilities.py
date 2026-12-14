@@ -28,8 +28,11 @@ PROVIDER_CAPABILITIES: Dict[str, Set[str]] = {
         ActionType.USER_OFFBOARD,
         ActionType.GROUP_REMOVE,
         ActionType.LICENSE_REVOKE,
-        # MFA/unlock: marked unsupported until Admin SDK paths are verified in connectors
+        ActionType.ACCOUNT_UNLOCK,  # unsuspend via Admin SDK
+        ActionType.MFA_RESET,  # twoStepVerification.turnOff
     },
+    # Okta has no LICENSE_REVOKE: no SKU revoke API; app/entitlement unassign
+    # is tenant-specific and not a safe generic connector action yet.
 }
 
 

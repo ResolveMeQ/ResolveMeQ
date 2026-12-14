@@ -386,7 +386,8 @@ _gw_redirect = (os.getenv("GOOGLE_WORKSPACE_REDIRECT_URI") or "").strip()
 GOOGLE_WORKSPACE_REDIRECT_URI = _gw_redirect or f"{_api_base}/api/integrations/google/oauth/redirect/"
 GOOGLE_WORKSPACE_SCOPES = os.getenv(
     "GOOGLE_WORKSPACE_SCOPES",
-    "https://www.googleapis.com/auth/admin.directory.user.readonly "
+    "https://www.googleapis.com/auth/admin.directory.user "
+    "https://www.googleapis.com/auth/admin.directory.user.security "
     "https://www.googleapis.com/auth/apps.licensing",
 )
 

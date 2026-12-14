@@ -26,7 +26,14 @@ from integrations.connectors.base import (
 logger = logging.getLogger(__name__)
 
 VALID_GOOGLE_CHECKS = frozenset({"user_exists", "has_license"})
-VALID_GOOGLE_ACTIONS = frozenset({"deactivate_user", "reset_password", "remove_from_group", "revoke_license"})
+VALID_GOOGLE_ACTIONS = frozenset({
+    "deactivate_user",
+    "reset_password",
+    "remove_from_group",
+    "revoke_license",
+    "account_unlock",
+    "mfa_reset",
+})
 
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_DIRECTORY_API = "https://admin.googleapis.com/admin/directory/v1"
@@ -149,6 +156,26 @@ def google_api_delete(installation, url: str) -> None:
     record_delivery_success(installation)
 
 
+def google_api_post(installation, url: str, body: Optional[dict] = None) -> Any:
+    token = _ensure_token(installation)
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    payload = json.dumps(body or {}).encode("utf-8")
+    response = http_post_json(url, body=payload, headers=headers)
+    if response.status_code == 401:
+        refresh_access_token(installation)
+        headers["Authorization"] = f"Bearer {installation.access_token}"
+        response = http_post_json(url, body=payload, headers=headers)
+    if response.status_code >= 400:
+        record_delivery_failure(installation)
+        raise ConnectorError(f"Google API error (HTTP {response.status_code}).")
+    record_delivery_success(installation)
+    return response.json() if response.content else {}
+
+
 def find_user_by_email(installation, email: str) -> Optional[dict]:
     email = (email or "").strip().lower()
     if not email:
@@ -249,6 +276,33 @@ def revoke_license(installation, email: str, sku_id: str) -> Tuple[bool, str, di
     return True, f"Google license {sku_id} revoked for {email}.", {"email": email, "sku_id": sku_id}
 
 
+def account_unlock(installation, email: str) -> Tuple[bool, str, dict]:
+    """Unsuspend a Google Workspace user (Admin SDK equivalent of unlock)."""
+    user = find_user_by_email(installation, email)
+    if not user:
+        return False, f"No Google Workspace user with email {email}.", {"email": email}
+    encoded = urllib.parse.quote(email, safe="")
+    google_api_patch(installation, f"{GOOGLE_DIRECTORY_API}/users/{encoded}", {"suspended": False})
+    return True, f"Google Workspace user {email} unsuspended (unlock).", {"email": email}
+
+
+def mfa_reset(installation, email: str) -> Tuple[bool, str, dict]:
+    """
+    Turn off 2-Step Verification for the user via Admin SDK.
+    Requires admin.directory.user.security scope.
+    """
+    user = find_user_by_email(installation, email)
+    if not user:
+        return False, f"No Google Workspace user with email {email}.", {"email": email}
+    encoded = urllib.parse.quote(email, safe="")
+    google_api_post(
+        installation,
+        f"{GOOGLE_DIRECTORY_API}/users/{encoded}/twoStepVerification/turnOff",
+        {},
+    )
+    return True, f"2-Step Verification turned off for Google Workspace user {email}.", {"email": email}
+
+
 def run_google_action(
     installation,
     action: str,
@@ -266,4 +320,10 @@ def run_google_action(
         return reset_password(installation, email)
     if action == "remove_from_group":
         return remove_from_group(installation, email, group_id)
-    return revoke_license(installation, email, sku_id)
+    if action == "revoke_license":
+        return revoke_license(installation, email, sku_id)
+    if action == "account_unlock":
+        return account_unlock(installation, email)
+    if action == "mfa_reset":
+        return mfa_reset(installation, email)
+    return False, f"Unknown Google action: {action}", {}

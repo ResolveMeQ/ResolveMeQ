@@ -77,6 +77,9 @@ def run_postcheck(
             suspended = bool(user.get("suspended"))
             if action == "deactivate_user":
                 return suspended, f"suspended={suspended}", {"email": email, "suspended": suspended}
+            if action == "account_unlock":
+                ok = not suspended
+                return ok, f"suspended={suspended}", {"email": email, "suspended": suspended}
             return True, "user_present", {"email": email, "suspended": suspended}
     except Exception as exc:
         logger.warning("Postcheck failed connector=%s action=%s: %s", connector, action, exc)

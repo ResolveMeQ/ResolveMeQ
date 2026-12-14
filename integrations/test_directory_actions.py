@@ -3,10 +3,13 @@ from unittest.mock import patch
 from django.test import TestCase
 
 from integrations.connectors.google_workspace import (
-    run_google_action,
+    account_unlock as google_account_unlock,
 )
 from integrations.connectors.google_workspace import (
     deactivate_user as google_deactivate_user,
+)
+from integrations.connectors.google_workspace import (
+    mfa_reset as google_mfa_reset,
 )
 from integrations.connectors.google_workspace import (
     remove_from_group as google_remove_from_group,
@@ -16,6 +19,9 @@ from integrations.connectors.google_workspace import (
 )
 from integrations.connectors.google_workspace import (
     revoke_license as google_revoke_license,
+)
+from integrations.connectors.google_workspace import (
+    run_google_action,
 )
 from integrations.connectors.microsoft365 import (
     run_microsoft_action,
@@ -132,6 +138,39 @@ class GoogleDirectoryActionTest(TestCase):
     def test_run_google_action_dispatches_deactivate(self, mock_find, mock_patch):
         mock_find.return_value = {"primaryEmail": "user@example.com"}
         ok, msg, detail = run_google_action(self.inst, "deactivate_user", email="user@example.com")
+        self.assertTrue(ok)
+
+    @patch("integrations.connectors.google_workspace.google_api_patch")
+    @patch("integrations.connectors.google_workspace.find_user_by_email")
+    def test_account_unlock_unsuspends(self, mock_find, mock_patch):
+        mock_find.return_value = {"primaryEmail": "user@example.com", "suspended": True}
+        ok, msg, detail = google_account_unlock(self.inst, "user@example.com")
+        self.assertTrue(ok)
+        args, _ = mock_patch.call_args
+        self.assertEqual(args[2], {"suspended": False})
+        self.assertIn("unsuspended", msg)
+
+    @patch("integrations.connectors.google_workspace.google_api_post")
+    @patch("integrations.connectors.google_workspace.find_user_by_email")
+    def test_mfa_reset_turns_off_2sv(self, mock_find, mock_post):
+        mock_find.return_value = {"primaryEmail": "user@example.com"}
+        ok, msg, detail = google_mfa_reset(self.inst, "user@example.com")
+        self.assertTrue(ok)
+        args, _ = mock_post.call_args
+        self.assertIn("twoStepVerification/turnOff", args[1])
+        self.assertIn("2-Step Verification", msg)
+
+    @patch("integrations.connectors.google_workspace.find_user_by_email")
+    def test_account_unlock_missing_user_fails(self, mock_find):
+        mock_find.return_value = None
+        ok, msg, detail = google_account_unlock(self.inst, "missing@example.com")
+        self.assertFalse(ok)
+
+    @patch("integrations.connectors.google_workspace.google_api_post")
+    @patch("integrations.connectors.google_workspace.find_user_by_email")
+    def test_run_google_action_dispatches_mfa_reset(self, mock_find, mock_post):
+        mock_find.return_value = {"primaryEmail": "user@example.com"}
+        ok, msg, detail = run_google_action(self.inst, "mfa_reset", email="user@example.com")
         self.assertTrue(ok)
 
 
