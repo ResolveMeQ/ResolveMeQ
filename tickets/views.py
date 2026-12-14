@@ -785,6 +785,26 @@ def list_tickets(request):
     serializer = TicketSerializer(queryset, many=True)
     return Response(serializer.data)
 
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def ticket_status_counts(request):
+    """
+    Count of visible tickets per status, over the same rows list_tickets returns.
+
+    Query params: team_id (membership-checked, as for list). Every known status is
+    present, zero when empty; the legacy "in-progress" spelling counts as in_progress.
+    """
+    by_status = {value: 0 for value, _ in Ticket.STATUS_CHOICES}
+    rows = _tickets_for_user(request).order_by().values("status").annotate(n=Count("pk"))
+    for row in rows:
+        status = (row["status"] or "").strip().lower()
+        if status == "in-progress":
+            status = "in_progress"
+        by_status[status] = by_status.get(status, 0) + row["n"]
+    return Response({"by_status": by_status, "total": sum(by_status.values())})
+
+
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def get_ticket(request, ticket_id):
