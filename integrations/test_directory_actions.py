@@ -6,6 +6,12 @@ from integrations.connectors.google_workspace import (
     account_unlock as google_account_unlock,
 )
 from integrations.connectors.google_workspace import (
+    add_to_group as google_add_to_group,
+)
+from integrations.connectors.google_workspace import (
+    assign_license as google_assign_license,
+)
+from integrations.connectors.google_workspace import (
     create_user as google_create_user,
 )
 from integrations.connectors.google_workspace import (
@@ -55,7 +61,16 @@ from integrations.connectors.okta import (
 )
 from integrations.connectors.okta import run_okta_action
 from integrations.connectors.microsoft365 import (
+    add_to_group as microsoft_add_to_group,
+)
+from integrations.connectors.microsoft365 import (
+    assign_license as microsoft_assign_license,
+)
+from integrations.connectors.microsoft365 import (
     create_user as microsoft_create_user,
+)
+from integrations.connectors.okta import (
+    add_to_group as okta_add_to_group,
 )
 from integrations.models import GoogleWorkspaceInstallation, Microsoft365Installation, OktaInstallation
 
@@ -118,6 +133,14 @@ class OktaDirectoryActionTest(TestCase):
         body = mock_post.call_args[0][2]
         self.assertEqual(body["profile"]["email"], "jane.doe@example.com")
         self.assertEqual(body["profile"]["firstName"], "Jane")
+
+    @patch("integrations.connectors.okta.okta_api_put")
+    @patch("integrations.connectors.okta.find_user_by_email")
+    def test_add_to_group_puts_membership(self, mock_find, mock_put):
+        mock_find.return_value = {"id": "00u1"}
+        ok, msg, detail = okta_add_to_group(self.inst, "user@example.com", "00g1")
+        self.assertTrue(ok)
+        mock_put.assert_called_once_with(self.inst, "/api/v1/groups/00g1/users/00u1", {})
 
 
 class GoogleDirectoryActionTest(TestCase):
@@ -218,6 +241,25 @@ class GoogleDirectoryActionTest(TestCase):
         ok, msg, detail = google_create_user(self.inst, "exists@example.com")
         self.assertFalse(ok)
 
+    @patch("integrations.connectors.google_workspace.google_api_post")
+    @patch("integrations.connectors.google_workspace.find_user_by_email")
+    def test_add_to_group_posts_member(self, mock_find, mock_post):
+        mock_find.return_value = {"primaryEmail": "user@example.com"}
+        ok, msg, detail = google_add_to_group(self.inst, "user@example.com", "group@example.com")
+        self.assertTrue(ok)
+        body = mock_post.call_args[0][2]
+        self.assertEqual(body, {"email": "user@example.com", "role": "MEMBER"})
+
+    @patch("integrations.connectors.google_workspace.google_api_post")
+    @patch("integrations.connectors.google_workspace.find_user_by_email")
+    def test_assign_license_posts_licensing_user(self, mock_find, mock_post):
+        mock_find.return_value = {"primaryEmail": "user@example.com"}
+        ok, msg, detail = google_assign_license(self.inst, "user@example.com", "Google-Apps-For-Business")
+        self.assertTrue(ok)
+        url = mock_post.call_args[0][1]
+        self.assertIn("/sku/Google-Apps-For-Business/user", url)
+        self.assertEqual(mock_post.call_args[0][2], {"userId": "user@example.com"})
+
 
 class MicrosoftDirectoryActionTest(TestCase):
     def setUp(self):
@@ -278,3 +320,26 @@ class MicrosoftDirectoryActionTest(TestCase):
         self.assertEqual(body["userPrincipalName"], "alex.smith@example.com")
         self.assertEqual(body["givenName"], "Alex")
         self.assertTrue(body["accountEnabled"])
+
+    @patch("integrations.connectors.microsoft365.graph_api_post")
+    @patch("integrations.connectors.microsoft365.find_user_by_email")
+    def test_add_to_group_posts_member_ref(self, mock_find, mock_post):
+        mock_find.return_value = {"id": "u1"}
+        ok, msg, detail = microsoft_add_to_group(self.inst, "user@example.com", "g1")
+        self.assertTrue(ok)
+        path = mock_post.call_args[0][1]
+        self.assertEqual(path, "/groups/g1/members/$ref")
+        body = mock_post.call_args[0][2]
+        self.assertIn("directoryObjects/u1", body["@odata.id"])
+
+    @patch("integrations.connectors.microsoft365.graph_api_post")
+    @patch("integrations.connectors.microsoft365.find_user_by_email")
+    def test_assign_license_adds_sku(self, mock_find, mock_post):
+        mock_find.return_value = {"id": "u1"}
+        ok, msg, detail = microsoft_assign_license(self.inst, "user@example.com", "SKU123")
+        self.assertTrue(ok)
+        mock_post.assert_called_once_with(
+            self.inst,
+            "/users/u1/assignLicense",
+            {"addLicenses": [{"skuId": "SKU123"}], "removeLicenses": []},
+        )

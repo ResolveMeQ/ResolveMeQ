@@ -47,6 +47,14 @@ def run_postcheck(
             if action == "create_user":
                 ok = status in ("ACTIVE", "PROVISIONED", "STAGED", "PASSWORD_EXPIRED")
                 return ok, f"okta_status={status}", {"email": email, "status": status}
+            if action == "add_to_group":
+                from integrations.connectors.okta import user_in_group
+
+                group_id = (detail.get("group_id") or "").strip()
+                if not group_id:
+                    return False, "postcheck_missing_group_id", {"email": email}
+                ok, msg = user_in_group(installation, email, group_id)
+                return ok, msg, {"email": email, "group_id": group_id}
             # Default: user still resolvable
             return True, "user_present", {"email": email, "status": status}
 
@@ -69,6 +77,14 @@ def run_postcheck(
             if action == "create_user":
                 ok = enabled is True
                 return ok, f"accountEnabled={enabled}", {"email": email, "accountEnabled": enabled}
+            if action == "assign_license":
+                from integrations.connectors.microsoft365 import user_has_license
+
+                sku_id = (detail.get("sku_id") or "").strip()
+                if not sku_id:
+                    return False, "postcheck_missing_sku_id", {"email": email}
+                ok, msg = user_has_license(installation, email, sku_id)
+                return ok, msg, {"email": email, "sku_id": sku_id}
             return True, "user_present", {"email": email, "accountEnabled": enabled}
 
         if connector == "google_workspace":
@@ -89,6 +105,14 @@ def run_postcheck(
             if action == "create_user":
                 ok = not suspended
                 return ok, f"suspended={suspended}", {"email": email, "suspended": suspended}
+            if action == "assign_license":
+                from integrations.connectors.google_workspace import user_has_license
+
+                sku_id = (detail.get("sku_id") or "").strip()
+                if not sku_id:
+                    return False, "postcheck_missing_sku_id", {"email": email}
+                ok, msg = user_has_license(installation, email, sku_id)
+                return ok, msg, {"email": email, "sku_id": sku_id}
             return True, "user_present", {"email": email, "suspended": suspended}
     except Exception as exc:
         logger.warning("Postcheck failed connector=%s action=%s: %s", connector, action, exc)

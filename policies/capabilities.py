@@ -12,6 +12,7 @@ PROVIDER_CAPABILITIES: Dict[str, Set[str]] = {
         ActionType.PASSWORD_RESET,
         ActionType.USER_ONBOARD,  # POST /users?activate=true
         ActionType.USER_OFFBOARD,
+        ActionType.GROUP_ADD,  # PUT /groups/{id}/users/{id}
         ActionType.GROUP_REMOVE,
         ActionType.ACCOUNT_UNLOCK,  # lifecycle unlock
         ActionType.MFA_RESET,  # factors reset
@@ -20,7 +21,9 @@ PROVIDER_CAPABILITIES: Dict[str, Set[str]] = {
         ActionType.PASSWORD_RESET,
         ActionType.USER_ONBOARD,  # POST /users
         ActionType.USER_OFFBOARD,
+        ActionType.GROUP_ADD,  # POST /groups/{id}/members/$ref
         ActionType.GROUP_REMOVE,
+        ActionType.LICENSE_ASSIGN,  # assignLicense addLicenses
         ActionType.LICENSE_REVOKE,
         ActionType.ACCOUNT_UNLOCK,  # accountEnabled=true
         ActionType.MFA_RESET,  # auth method removal / revoke sessions
@@ -29,13 +32,15 @@ PROVIDER_CAPABILITIES: Dict[str, Set[str]] = {
         ActionType.PASSWORD_RESET,
         ActionType.USER_ONBOARD,  # Admin SDK users.insert
         ActionType.USER_OFFBOARD,
+        ActionType.GROUP_ADD,  # members.insert
         ActionType.GROUP_REMOVE,
+        ActionType.LICENSE_ASSIGN,  # Licensing API insert
         ActionType.LICENSE_REVOKE,
         ActionType.ACCOUNT_UNLOCK,  # unsuspend via Admin SDK
         ActionType.MFA_RESET,  # twoStepVerification.turnOff
     },
-    # Okta has no LICENSE_REVOKE: no SKU revoke API; app/entitlement unassign
-    # is tenant-specific and not a safe generic connector action yet.
+    # Okta has no LICENSE_ASSIGN/REVOKE: no SKU license API; app/entitlement
+    # assign is tenant-specific and not a safe generic connector action yet.
 }
 
 

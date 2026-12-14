@@ -16,7 +16,9 @@ class ActionType(models.TextChoices):
     ACCOUNT_UNLOCK = "account_unlock", "Account unlock"
     USER_ONBOARD = "user_onboard", "User onboard"
     USER_OFFBOARD = "user_offboard", "User offboard"
+    GROUP_ADD = "group_add", "Group add"
     GROUP_REMOVE = "group_remove", "Group remove"
+    LICENSE_ASSIGN = "license_assign", "License assign"
     LICENSE_REVOKE = "license_revoke", "License revoke"
 
 
@@ -39,7 +41,9 @@ CONNECTOR_ACTION_MAP = {
     ActionType.ACCOUNT_UNLOCK: "account_unlock",
     ActionType.USER_ONBOARD: "create_user",
     ActionType.USER_OFFBOARD: "deactivate_user",
+    ActionType.GROUP_ADD: "add_to_group",
     ActionType.GROUP_REMOVE: "remove_from_group",
+    ActionType.LICENSE_ASSIGN: "assign_license",
     ActionType.LICENSE_REVOKE: "revoke_license",
 }
 

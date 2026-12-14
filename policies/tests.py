@@ -84,6 +84,28 @@ class GateTests(TestCase):
         self.assertFalse(decision.allowed)
         self.assertEqual(decision.reason, "unsupported_provider_action")
 
+    def test_unsupported_okta_license_assign(self):
+        decision = evaluate_execution(
+            team=self.team,
+            connector="okta",
+            connector_action="assign_license",
+            target_account="a@example.com",
+            confirm=True,
+        )
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.reason, "unsupported_provider_action")
+
+    def test_group_add_passes_capability_gate(self):
+        decision = evaluate_execution(
+            team=self.team,
+            connector="okta",
+            connector_action="add_to_group",
+            target_account="a@example.com",
+            confirm=True,
+        )
+        self.assertNotEqual(decision.reason, "unsupported_provider_action")
+        self.assertEqual(decision.reason, "identity_verification_required")
+
     def test_google_mfa_passes_capability_gate(self):
         decision = evaluate_execution(
             team=self.team,

@@ -31,7 +31,9 @@ VALID_MICROSOFT_ACTIONS = frozenset({
     "deactivate_user",
     "reset_password",
     "remove_from_group",
+    "add_to_group",
     "revoke_license",
+    "assign_license",
     "account_unlock",
     "mfa_reset",
     "create_user",
@@ -283,6 +285,26 @@ def remove_from_group(installation, email: str, group_id: str) -> Tuple[bool, st
     }
 
 
+def add_to_group(installation, email: str, group_id: str) -> Tuple[bool, str, dict]:
+    group_id = (group_id or "").strip()
+    if not group_id:
+        return False, "group_id is required for add_to_group.", {"email": email}
+    user = find_user_by_email(installation, email)
+    if not user:
+        return False, f"No Microsoft 365 user with email {email}.", {"email": email}
+    user_id = user.get("id")
+    graph_api_post(
+        installation,
+        f"/groups/{group_id}/members/$ref",
+        {"@odata.id": f"{GRAPH_BASE}/directoryObjects/{user_id}"},
+    )
+    return True, f"Microsoft 365 user {email} added to group {group_id}.", {
+        "email": email,
+        "user_id": user_id,
+        "group_id": group_id,
+    }
+
+
 def revoke_license(installation, email: str, sku_id: str) -> Tuple[bool, str, dict]:
     sku_id = (sku_id or "").strip()
     if not sku_id:
@@ -293,6 +315,26 @@ def revoke_license(installation, email: str, sku_id: str) -> Tuple[bool, str, di
     user_id = user.get("id")
     graph_api_post(installation, f"/users/{user_id}/assignLicense", {"addLicenses": [], "removeLicenses": [sku_id]})
     return True, f"Microsoft license {sku_id} revoked for {email}.", {
+        "email": email,
+        "user_id": user_id,
+        "sku_id": sku_id,
+    }
+
+
+def assign_license(installation, email: str, sku_id: str) -> Tuple[bool, str, dict]:
+    sku_id = (sku_id or "").strip()
+    if not sku_id:
+        return False, "sku_id is required for assign_license.", {"email": email}
+    user = find_user_by_email(installation, email)
+    if not user:
+        return False, f"No Microsoft 365 user with email {email}.", {"email": email}
+    user_id = user.get("id")
+    graph_api_post(
+        installation,
+        f"/users/{user_id}/assignLicense",
+        {"addLicenses": [{"skuId": sku_id}], "removeLicenses": []},
+    )
+    return True, f"Microsoft license {sku_id} assigned to {email}.", {
         "email": email,
         "user_id": user_id,
         "sku_id": sku_id,
@@ -395,6 +437,8 @@ def run_microsoft_action(
         return reset_password(installation, email)
     if action == "remove_from_group":
         return remove_from_group(installation, email, group_id)
+    if action == "add_to_group":
+        return add_to_group(installation, email, group_id)
     if action == "account_unlock":
         return account_unlock(installation, email)
     if action == "mfa_reset":
@@ -407,4 +451,6 @@ def run_microsoft_action(
             family_name=family_name,
             display_name=display_name,
         )
+    if action == "assign_license":
+        return assign_license(installation, email, sku_id)
     return revoke_license(installation, email, sku_id)

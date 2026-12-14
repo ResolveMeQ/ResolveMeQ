@@ -76,8 +76,9 @@ ONBOARDING_TEMPLATE_STEPS = [
         "title": "Provision accounts",
         "description": (
             "Create email, SSO, and core system accounts. "
-            "Supervised create_user auto_actions (Okta / Google / M365) can provision the "
-            "ticket reporter when the reporter is the new hire. "
+            "Supervised create_user / add_to_group / assign_license auto_actions "
+            "(Okta / Google / M365 as supported) can provision the ticket reporter "
+            "when the reporter is the new hire. "
             "See the IT onboarding checklist for the full account list."
         ),
         "assignee_team": "IT Support",

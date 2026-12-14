@@ -7,6 +7,7 @@ _COMMON_ACTIONS = frozenset({
     "deactivate_user",
     "reset_password",
     "remove_from_group",
+    "add_to_group",
     "account_unlock",
     "mfa_reset",
     "create_user",
@@ -14,8 +15,8 @@ _COMMON_ACTIONS = frozenset({
 
 CONNECTOR_ACTIONS = {
     "okta": _COMMON_ACTIONS,
-    "google_workspace": _COMMON_ACTIONS | frozenset({"revoke_license"}),
-    "microsoft365": _COMMON_ACTIONS | frozenset({"revoke_license"}),
+    "google_workspace": _COMMON_ACTIONS | frozenset({"revoke_license", "assign_license"}),
+    "microsoft365": _COMMON_ACTIONS | frozenset({"revoke_license", "assign_license"}),
 }
 
 VALID_AUTO_ACTION_CONNECTORS = frozenset(CONNECTOR_ACTIONS.keys())
@@ -40,15 +41,15 @@ def normalize_auto_action(auto_action: dict, *, step_index: int) -> dict:
         "action": action,
         "email_from": email_from,
     }
-    if action == "remove_from_group":
+    if action in {"remove_from_group", "add_to_group"}:
         group_id = (auto_action.get("group_id") or "").strip()
         if not group_id:
-            raise ValueError(f"step {step_index + 1} remove_from_group action requires group_id")
+            raise ValueError(f"step {step_index + 1} {action} action requires group_id")
         aa_norm["group_id"] = group_id[:128]
-    if action == "revoke_license":
+    if action in {"revoke_license", "assign_license"}:
         sku_id = (auto_action.get("sku_id") or "").strip()
         if not sku_id:
-            raise ValueError(f"step {step_index + 1} revoke_license action requires sku_id")
+            raise ValueError(f"step {step_index + 1} {action} action requires sku_id")
         aa_norm["sku_id"] = sku_id[:128]
     if action == "create_user":
         for field in ("given_name", "family_name", "display_name"):

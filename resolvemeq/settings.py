@@ -388,6 +388,7 @@ GOOGLE_WORKSPACE_SCOPES = os.getenv(
     "GOOGLE_WORKSPACE_SCOPES",
     "https://www.googleapis.com/auth/admin.directory.user "
     "https://www.googleapis.com/auth/admin.directory.user.security "
+    "https://www.googleapis.com/auth/admin.directory.group.member "
     "https://www.googleapis.com/auth/apps.licensing",
 )
 

@@ -31,7 +31,9 @@ VALID_GOOGLE_ACTIONS = frozenset({
     "deactivate_user",
     "reset_password",
     "remove_from_group",
+    "add_to_group",
     "revoke_license",
+    "assign_license",
     "account_unlock",
     "mfa_reset",
     "create_user",
@@ -265,6 +267,25 @@ def remove_from_group(installation, email: str, group_id: str) -> Tuple[bool, st
     return True, f"Google Workspace user {email} removed from group {group_id}.", {"email": email, "group_id": group_id}
 
 
+def add_to_group(installation, email: str, group_id: str) -> Tuple[bool, str, dict]:
+    group_id = (group_id or "").strip()
+    if not group_id:
+        return False, "group_id is required for add_to_group.", {"email": email}
+    user = find_user_by_email(installation, email)
+    if not user:
+        return False, f"No Google Workspace user with email {email}.", {"email": email}
+    encoded_group = urllib.parse.quote(group_id, safe="")
+    google_api_post(
+        installation,
+        f"{GOOGLE_DIRECTORY_API}/groups/{encoded_group}/members",
+        {"email": email, "role": "MEMBER"},
+    )
+    return True, f"Google Workspace user {email} added to group {group_id}.", {
+        "email": email,
+        "group_id": group_id,
+    }
+
+
 def revoke_license(installation, email: str, sku_id: str) -> Tuple[bool, str, dict]:
     sku_id = (sku_id or "").strip()
     if not sku_id:
@@ -276,6 +297,22 @@ def revoke_license(installation, email: str, sku_id: str) -> Tuple[bool, str, di
         f"{GOOGLE_LICENSING_API}/product/Google-Apps/sku/{encoded_sku}/user/{encoded_email}",
     )
     return True, f"Google license {sku_id} revoked for {email}.", {"email": email, "sku_id": sku_id}
+
+
+def assign_license(installation, email: str, sku_id: str) -> Tuple[bool, str, dict]:
+    sku_id = (sku_id or "").strip()
+    if not sku_id:
+        return False, "sku_id is required for assign_license.", {"email": email}
+    user = find_user_by_email(installation, email)
+    if not user:
+        return False, f"No Google Workspace user with email {email}.", {"email": email}
+    encoded_sku = urllib.parse.quote(sku_id, safe="")
+    google_api_post(
+        installation,
+        f"{GOOGLE_LICENSING_API}/product/Google-Apps/sku/{encoded_sku}/user",
+        {"userId": email},
+    )
+    return True, f"Google license {sku_id} assigned to {email}.", {"email": email, "sku_id": sku_id}
 
 
 def create_user(
@@ -365,8 +402,12 @@ def run_google_action(
         return reset_password(installation, email)
     if action == "remove_from_group":
         return remove_from_group(installation, email, group_id)
+    if action == "add_to_group":
+        return add_to_group(installation, email, group_id)
     if action == "revoke_license":
         return revoke_license(installation, email, sku_id)
+    if action == "assign_license":
+        return assign_license(installation, email, sku_id)
     if action == "account_unlock":
         return account_unlock(installation, email)
     if action == "mfa_reset":

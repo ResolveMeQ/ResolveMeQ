@@ -18,6 +18,7 @@ from integrations.connectors.base import (
     http_delete_json,
     http_get_json,
     http_post_json,
+    http_put_json,
     record_delivery_failure,
     record_delivery_success,
     split_email_display_name,
@@ -30,6 +31,7 @@ VALID_OKTA_ACTIONS = frozenset({
     "deactivate_user",
     "reset_password",
     "remove_from_group",
+    "add_to_group",
     "account_unlock",
     "mfa_reset",
     "create_user",
@@ -171,6 +173,28 @@ def okta_api_post(installation, path: str, body: Optional[dict] = None) -> Any:
     return response.json() if response.content else {}
 
 
+def okta_api_put(installation, path: str, body: Optional[dict] = None) -> Any:
+    token = _ensure_token(installation)
+    base = org_base_url(installation.okta_domain)
+    url = f"{base}{path}"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    payload = json.dumps(body or {}).encode("utf-8")
+    response = http_put_json(url, body=payload, headers=headers)
+    if response.status_code == 401:
+        refresh_access_token(installation)
+        headers["Authorization"] = f"Bearer {installation.access_token}"
+        response = http_put_json(url, body=payload, headers=headers)
+    if response.status_code >= 400:
+        record_delivery_failure(installation)
+        raise ConnectorError(f"Okta API error (HTTP {response.status_code}).")
+    record_delivery_success(installation)
+    return response.json() if response.content else {}
+
+
 def okta_api_delete(installation, path: str) -> None:
     token = _ensure_token(installation)
     base = org_base_url(installation.okta_domain)
@@ -265,6 +289,22 @@ def remove_from_group(installation, email: str, group_id: str) -> Tuple[bool, st
     return True, f"Okta user {email} removed from group {group_id}.", {"email": email, "user_id": user_id, "group_id": group_id}
 
 
+def add_to_group(installation, email: str, group_id: str) -> Tuple[bool, str, dict]:
+    group_id = (group_id or "").strip()
+    if not group_id:
+        return False, "group_id is required for add_to_group.", {"email": email}
+    user = find_user_by_email(installation, email)
+    if not user:
+        return False, f"No Okta user with email {email}.", {"email": email}
+    user_id = user.get("id")
+    okta_api_put(installation, f"/api/v1/groups/{group_id}/users/{user_id}", {})
+    return True, f"Okta user {email} added to group {group_id}.", {
+        "email": email,
+        "user_id": user_id,
+        "group_id": group_id,
+    }
+
+
 def create_user(
     installation,
     email: str,
@@ -354,4 +394,6 @@ def run_okta_action(
             family_name=family_name,
             display_name=display_name,
         )
+    if action == "add_to_group":
+        return add_to_group(installation, email, group_id)
     return remove_from_group(installation, email, group_id)
