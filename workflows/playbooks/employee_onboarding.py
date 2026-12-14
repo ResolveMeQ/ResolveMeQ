@@ -74,7 +74,12 @@ ONBOARDING_AUTOMATION_RULE = {
 ONBOARDING_TEMPLATE_STEPS = [
     {
         "title": "Provision accounts",
-        "description": "Create email, SSO, and core system accounts. See the IT onboarding checklist for the full account list.",
+        "description": (
+            "Create email, SSO, and core system accounts. "
+            "Supervised create_user auto_actions (Okta / Google / M365) can provision the "
+            "ticket reporter when the reporter is the new hire. "
+            "See the IT onboarding checklist for the full account list."
+        ),
         "assignee_team": "IT Support",
         "assignee_role": "it",
         "step_type": "manual",

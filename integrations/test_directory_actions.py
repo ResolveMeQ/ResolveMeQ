@@ -6,6 +6,9 @@ from integrations.connectors.google_workspace import (
     account_unlock as google_account_unlock,
 )
 from integrations.connectors.google_workspace import (
+    create_user as google_create_user,
+)
+from integrations.connectors.google_workspace import (
     deactivate_user as google_deactivate_user,
 )
 from integrations.connectors.google_workspace import (
@@ -39,6 +42,9 @@ from integrations.connectors.microsoft365 import (
     revoke_license as microsoft_revoke_license,
 )
 from integrations.connectors.okta import (
+    create_user as okta_create_user,
+)
+from integrations.connectors.okta import (
     deactivate_user as okta_deactivate_user,
 )
 from integrations.connectors.okta import (
@@ -48,6 +54,9 @@ from integrations.connectors.okta import (
     reset_password as okta_reset_password,
 )
 from integrations.connectors.okta import run_okta_action
+from integrations.connectors.microsoft365 import (
+    create_user as microsoft_create_user,
+)
 from integrations.models import GoogleWorkspaceInstallation, Microsoft365Installation, OktaInstallation
 
 
@@ -93,6 +102,22 @@ class OktaDirectoryActionTest(TestCase):
     def test_run_okta_action_rejects_unknown_action(self):
         ok, msg, detail = run_okta_action(self.inst, "delete_everything", email="a@b.com")
         self.assertFalse(ok)
+
+    @patch("integrations.connectors.okta.okta_api_post")
+    @patch("integrations.connectors.okta.find_user_by_email")
+    def test_create_user_posts_activate(self, mock_find, mock_post):
+        mock_find.return_value = None
+        mock_post.return_value = {"id": "00uNew"}
+        ok, msg, detail = okta_create_user(
+            self.inst, "jane.doe@example.com", given_name="Jane", family_name="Doe"
+        )
+        self.assertTrue(ok)
+        self.assertIn("temp_password", detail)
+        path = mock_post.call_args[0][1]
+        self.assertEqual(path, "/api/v1/users?activate=true")
+        body = mock_post.call_args[0][2]
+        self.assertEqual(body["profile"]["email"], "jane.doe@example.com")
+        self.assertEqual(body["profile"]["firstName"], "Jane")
 
 
 class GoogleDirectoryActionTest(TestCase):
@@ -173,6 +198,26 @@ class GoogleDirectoryActionTest(TestCase):
         ok, msg, detail = run_google_action(self.inst, "mfa_reset", email="user@example.com")
         self.assertTrue(ok)
 
+    @patch("integrations.connectors.google_workspace.google_api_post")
+    @patch("integrations.connectors.google_workspace.find_user_by_email")
+    def test_create_user_inserts_directory_user(self, mock_find, mock_post):
+        mock_find.return_value = None
+        mock_post.return_value = {"id": "g1"}
+        ok, msg, detail = google_create_user(self.inst, "new.hire@example.com")
+        self.assertTrue(ok)
+        self.assertIn("temp_password", detail)
+        body = mock_post.call_args[0][2]
+        self.assertEqual(body["primaryEmail"], "new.hire@example.com")
+        self.assertEqual(body["name"]["givenName"], "New")
+        self.assertEqual(body["name"]["familyName"], "Hire")
+        self.assertTrue(body["changePasswordAtNextLogin"])
+
+    @patch("integrations.connectors.google_workspace.find_user_by_email")
+    def test_create_user_rejects_existing(self, mock_find):
+        mock_find.return_value = {"primaryEmail": "exists@example.com"}
+        ok, msg, detail = google_create_user(self.inst, "exists@example.com")
+        self.assertFalse(ok)
+
 
 class MicrosoftDirectoryActionTest(TestCase):
     def setUp(self):
@@ -216,3 +261,20 @@ class MicrosoftDirectoryActionTest(TestCase):
         mock_find.return_value = {"id": "u1"}
         ok, msg, detail = run_microsoft_action(self.inst, "deactivate_user", email="user@example.com")
         self.assertTrue(ok)
+
+    @patch("integrations.connectors.microsoft365.graph_api_post")
+    @patch("integrations.connectors.microsoft365.find_user_by_email")
+    def test_create_user_posts_graph_user(self, mock_find, mock_post):
+        mock_find.return_value = None
+        mock_post.return_value = {"id": "uNew"}
+        ok, msg, detail = microsoft_create_user(
+            self.inst, "alex.smith@example.com", given_name="Alex", family_name="Smith"
+        )
+        self.assertTrue(ok)
+        self.assertIn("temp_password", detail)
+        path = mock_post.call_args[0][1]
+        self.assertEqual(path, "/users")
+        body = mock_post.call_args[0][2]
+        self.assertEqual(body["userPrincipalName"], "alex.smith@example.com")
+        self.assertEqual(body["givenName"], "Alex")
+        self.assertTrue(body["accountEnabled"])

@@ -21,6 +21,7 @@ from integrations.connectors.base import (
     http_post_json,
     record_delivery_failure,
     record_delivery_success,
+    split_email_display_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,7 @@ VALID_GOOGLE_ACTIONS = frozenset({
     "revoke_license",
     "account_unlock",
     "mfa_reset",
+    "create_user",
 })
 
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -276,6 +278,46 @@ def revoke_license(installation, email: str, sku_id: str) -> Tuple[bool, str, di
     return True, f"Google license {sku_id} revoked for {email}.", {"email": email, "sku_id": sku_id}
 
 
+def create_user(
+    installation,
+    email: str,
+    *,
+    given_name: str = "",
+    family_name: str = "",
+    display_name: str = "",
+) -> Tuple[bool, str, dict]:
+    """Create a Google Workspace user (Admin SDK users.insert)."""
+    email = (email or "").strip().lower()
+    if not email or "@" not in email:
+        return False, "A valid email is required to create a Google Workspace user.", {"email": email}
+    existing = find_user_by_email(installation, email)
+    if existing:
+        return False, f"Google Workspace user {email} already exists.", {"email": email}
+    given = (given_name or "").strip()
+    family = (family_name or "").strip()
+    if not given or not family:
+        derived_given, derived_family = split_email_display_name(email)
+        given = given or derived_given
+        family = family or derived_family
+    temp_password = generate_temp_password()
+    body = {
+        "primaryEmail": email,
+        "name": {
+            "givenName": given,
+            "familyName": family,
+            "fullName": (display_name or "").strip() or f"{given} {family}",
+        },
+        "password": temp_password,
+        "changePasswordAtNextLogin": True,
+    }
+    created = google_api_post(installation, f"{GOOGLE_DIRECTORY_API}/users", body)
+    return True, f"Google Workspace user {email} created.", {
+        "email": email,
+        "user_id": (created or {}).get("id"),
+        "temp_password": temp_password,
+    }
+
+
 def account_unlock(installation, email: str) -> Tuple[bool, str, dict]:
     """Unsuspend a Google Workspace user (Admin SDK equivalent of unlock)."""
     user = find_user_by_email(installation, email)
@@ -310,6 +352,9 @@ def run_google_action(
     email: str,
     group_id: str = "",
     sku_id: str = "",
+    given_name: str = "",
+    family_name: str = "",
+    display_name: str = "",
 ) -> Tuple[bool, str, dict]:
     action = (action or "").strip()
     if action not in VALID_GOOGLE_ACTIONS:
@@ -326,4 +371,12 @@ def run_google_action(
         return account_unlock(installation, email)
     if action == "mfa_reset":
         return mfa_reset(installation, email)
+    if action == "create_user":
+        return create_user(
+            installation,
+            email,
+            given_name=given_name,
+            family_name=family_name,
+            display_name=display_name,
+        )
     return False, f"Unknown Google action: {action}", {}

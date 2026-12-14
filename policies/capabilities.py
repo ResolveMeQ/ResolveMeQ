@@ -10,6 +10,7 @@ from policies.models import ActionType
 PROVIDER_CAPABILITIES: Dict[str, Set[str]] = {
     "okta": {
         ActionType.PASSWORD_RESET,
+        ActionType.USER_ONBOARD,  # POST /users?activate=true
         ActionType.USER_OFFBOARD,
         ActionType.GROUP_REMOVE,
         ActionType.ACCOUNT_UNLOCK,  # lifecycle unlock
@@ -17,6 +18,7 @@ PROVIDER_CAPABILITIES: Dict[str, Set[str]] = {
     },
     "microsoft365": {
         ActionType.PASSWORD_RESET,
+        ActionType.USER_ONBOARD,  # POST /users
         ActionType.USER_OFFBOARD,
         ActionType.GROUP_REMOVE,
         ActionType.LICENSE_REVOKE,
@@ -25,6 +27,7 @@ PROVIDER_CAPABILITIES: Dict[str, Set[str]] = {
     },
     "google_workspace": {
         ActionType.PASSWORD_RESET,
+        ActionType.USER_ONBOARD,  # Admin SDK users.insert
         ActionType.USER_OFFBOARD,
         ActionType.GROUP_REMOVE,
         ActionType.LICENSE_REVOKE,

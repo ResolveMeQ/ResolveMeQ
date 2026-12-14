@@ -376,7 +376,7 @@ _okta_redirect = (os.getenv("OKTA_REDIRECT_URI") or "").strip()
 OKTA_REDIRECT_URI = _okta_redirect or f"{_api_base}/api/integrations/okta/oauth/redirect/"
 OKTA_SCOPES = os.getenv(
     "OKTA_SCOPES",
-    "okta.users.read okta.groups.read offline_access openid",
+    "okta.users.manage okta.groups.manage offline_access openid",
 )
 
 # Google Workspace read connector (P2-8)
@@ -398,7 +398,8 @@ _m365_redirect = (os.getenv("MICROSOFT365_REDIRECT_URI") or "").strip()
 MICROSOFT365_REDIRECT_URI = _m365_redirect or f"{_api_base}/api/integrations/microsoft/oauth/redirect/"
 MICROSOFT365_SCOPES = os.getenv(
     "MICROSOFT365_SCOPES",
-    "openid offline_access User.Read.All Directory.Read.All",
+    "openid offline_access User.ReadWrite.All GroupMember.ReadWrite.All "
+    "LicenseAssignment.ReadWrite.All Directory.Read.All",
 )
 
 # Optional: Slack channel ID (e.g. C01234ABCD) to post escalated tickets for support visibility

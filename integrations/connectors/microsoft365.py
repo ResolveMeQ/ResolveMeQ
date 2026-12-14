@@ -21,6 +21,7 @@ from integrations.connectors.base import (
     http_post_json,
     record_delivery_failure,
     record_delivery_success,
+    split_email_display_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,7 @@ VALID_MICROSOFT_ACTIONS = frozenset({
     "revoke_license",
     "account_unlock",
     "mfa_reset",
+    "create_user",
 })
 
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"
@@ -297,6 +299,53 @@ def revoke_license(installation, email: str, sku_id: str) -> Tuple[bool, str, di
     }
 
 
+def create_user(
+    installation,
+    email: str,
+    *,
+    given_name: str = "",
+    family_name: str = "",
+    display_name: str = "",
+) -> Tuple[bool, str, dict]:
+    """Create a Microsoft 365 user (POST /users)."""
+    email = (email or "").strip().lower()
+    if not email or "@" not in email:
+        return False, "A valid email is required to create a Microsoft 365 user.", {"email": email}
+    existing = find_user_by_email(installation, email)
+    if existing:
+        return False, f"Microsoft 365 user {email} already exists.", {
+            "email": email,
+            "user_id": existing.get("id"),
+        }
+    given = (given_name or "").strip()
+    family = (family_name or "").strip()
+    if not given or not family:
+        derived_given, derived_family = split_email_display_name(email)
+        given = given or derived_given
+        family = family or derived_family
+    display = (display_name or "").strip() or f"{given} {family}"
+    mail_nickname = email.split("@", 1)[0].replace(".", "")[:64] or "user"
+    temp_password = generate_temp_password()
+    body = {
+        "accountEnabled": True,
+        "displayName": display,
+        "givenName": given,
+        "surname": family,
+        "mailNickname": mail_nickname,
+        "userPrincipalName": email,
+        "passwordProfile": {
+            "forceChangePasswordNextSignIn": True,
+            "password": temp_password,
+        },
+    }
+    created = graph_api_post(installation, "/users", body)
+    return True, f"Microsoft 365 user {email} created.", {
+        "email": email,
+        "user_id": (created or {}).get("id"),
+        "temp_password": temp_password,
+    }
+
+
 def account_unlock(installation, email: str) -> Tuple[bool, str, dict]:
     user = find_user_by_email(installation, email)
     if not user:
@@ -333,6 +382,9 @@ def run_microsoft_action(
     email: str,
     group_id: str = "",
     sku_id: str = "",
+    given_name: str = "",
+    family_name: str = "",
+    display_name: str = "",
 ) -> Tuple[bool, str, dict]:
     action = (action or "").strip()
     if action not in VALID_MICROSOFT_ACTIONS:
@@ -347,4 +399,12 @@ def run_microsoft_action(
         return account_unlock(installation, email)
     if action == "mfa_reset":
         return mfa_reset(installation, email)
+    if action == "create_user":
+        return create_user(
+            installation,
+            email,
+            given_name=given_name,
+            family_name=family_name,
+            display_name=display_name,
+        )
     return revoke_license(installation, email, sku_id)

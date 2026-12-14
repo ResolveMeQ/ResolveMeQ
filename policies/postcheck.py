@@ -44,6 +44,9 @@ def run_postcheck(
             if action == "account_unlock":
                 ok = status == "ACTIVE"
                 return ok, f"okta_status={status}", {"email": email, "status": status}
+            if action == "create_user":
+                ok = status in ("ACTIVE", "PROVISIONED", "STAGED", "PASSWORD_EXPIRED")
+                return ok, f"okta_status={status}", {"email": email, "status": status}
             # Default: user still resolvable
             return True, "user_present", {"email": email, "status": status}
 
@@ -63,6 +66,9 @@ def run_postcheck(
             if action == "account_unlock":
                 ok = enabled is True
                 return ok, f"accountEnabled={enabled}", {"email": email, "accountEnabled": enabled}
+            if action == "create_user":
+                ok = enabled is True
+                return ok, f"accountEnabled={enabled}", {"email": email, "accountEnabled": enabled}
             return True, "user_present", {"email": email, "accountEnabled": enabled}
 
         if connector == "google_workspace":
@@ -78,6 +84,9 @@ def run_postcheck(
             if action == "deactivate_user":
                 return suspended, f"suspended={suspended}", {"email": email, "suspended": suspended}
             if action == "account_unlock":
+                ok = not suspended
+                return ok, f"suspended={suspended}", {"email": email, "suspended": suspended}
+            if action == "create_user":
                 ok = not suspended
                 return ok, f"suspended={suspended}", {"email": email, "suspended": suspended}
             return True, "user_present", {"email": email, "suspended": suspended}

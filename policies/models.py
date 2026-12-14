@@ -14,6 +14,7 @@ class ActionType(models.TextChoices):
     PASSWORD_RESET = "password_reset", "Password reset"
     MFA_RESET = "mfa_reset", "MFA reset"
     ACCOUNT_UNLOCK = "account_unlock", "Account unlock"
+    USER_ONBOARD = "user_onboard", "User onboard"
     USER_OFFBOARD = "user_offboard", "User offboard"
     GROUP_REMOVE = "group_remove", "Group remove"
     LICENSE_REVOKE = "license_revoke", "License revoke"
@@ -36,6 +37,7 @@ CONNECTOR_ACTION_MAP = {
     ActionType.PASSWORD_RESET: "reset_password",
     ActionType.MFA_RESET: "mfa_reset",
     ActionType.ACCOUNT_UNLOCK: "account_unlock",
+    ActionType.USER_ONBOARD: "create_user",
     ActionType.USER_OFFBOARD: "deactivate_user",
     ActionType.GROUP_REMOVE: "remove_from_group",
     ActionType.LICENSE_REVOKE: "revoke_license",
