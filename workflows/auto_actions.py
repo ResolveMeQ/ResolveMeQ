@@ -91,7 +91,13 @@ def _execute_connector(connector, action_type, email, cfg, team_id, workflow, st
         if not installation:
             return False, "Connect Okta in Settings → Integrations to run this action.", None, {}
         passed, msg, detail = run_okta_action(
-            installation, action_type, email=email, group_id=(cfg.get("group_id") or ""),
+            installation,
+            action_type,
+            email=email,
+            group_id=(cfg.get("group_id") or ""),
+            given_name=(cfg.get("given_name") or ""),
+            family_name=(cfg.get("family_name") or ""),
+            display_name=(cfg.get("display_name") or ""),
         )
         secret = (detail or {}).pop("temp_password", None)
         return passed, msg, secret, detail or {}
@@ -103,8 +109,14 @@ def _execute_connector(connector, action_type, email, cfg, team_id, workflow, st
         if not installation:
             return False, "Connect Google Workspace in Settings → Integrations to run this action.", None, {}
         passed, msg, detail = run_google_action(
-            installation, action_type, email=email,
-            group_id=(cfg.get("group_id") or ""), sku_id=(cfg.get("sku_id") or ""),
+            installation,
+            action_type,
+            email=email,
+            group_id=(cfg.get("group_id") or ""),
+            sku_id=(cfg.get("sku_id") or ""),
+            given_name=(cfg.get("given_name") or ""),
+            family_name=(cfg.get("family_name") or ""),
+            display_name=(cfg.get("display_name") or ""),
         )
         secret = (detail or {}).pop("temp_password", None)
         return passed, msg, secret, detail or {}
@@ -116,8 +128,14 @@ def _execute_connector(connector, action_type, email, cfg, team_id, workflow, st
         if not installation:
             return False, "Connect Microsoft 365 in Settings → Integrations to run this action.", None, {}
         passed, msg, detail = run_microsoft_action(
-            installation, action_type, email=email,
-            group_id=(cfg.get("group_id") or ""), sku_id=(cfg.get("sku_id") or ""),
+            installation,
+            action_type,
+            email=email,
+            group_id=(cfg.get("group_id") or ""),
+            sku_id=(cfg.get("sku_id") or ""),
+            given_name=(cfg.get("given_name") or ""),
+            family_name=(cfg.get("family_name") or ""),
+            display_name=(cfg.get("display_name") or ""),
         )
         secret = (detail or {}).pop("temp_password", None)
         return passed, msg, secret, detail or {}

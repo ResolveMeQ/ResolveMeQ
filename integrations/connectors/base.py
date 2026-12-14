@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 import string
 from datetime import timedelta
-from typing import Optional
+from typing import Optional, Tuple
 
 import requests
 from django.utils import timezone
@@ -84,6 +85,17 @@ def generate_temp_password(length: int = 16) -> str:
             and any(c in "!@#$%^&*" for c in pwd)
         ):
             return pwd
+
+
+def split_email_display_name(email: str) -> Tuple[str, str]:
+    """Derive (given_name, family_name) from an email local-part when names are omitted."""
+    local = ((email or "").strip().split("@")[0] or "").strip()
+    parts = [p for p in re.split(r"[._+\-]+", local) if p]
+    if len(parts) >= 2:
+        return parts[0].capitalize(), parts[-1].capitalize()
+    if parts:
+        return parts[0].capitalize(), "User"
+    return "New", "User"
 
 
 def circuit_is_open(endpoint) -> bool:

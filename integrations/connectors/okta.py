@@ -14,11 +14,13 @@ from django.utils import timezone
 from integrations.connectors.base import (
     ConnectorError,
     circuit_is_open,
+    generate_temp_password,
     http_delete_json,
     http_get_json,
     http_post_json,
     record_delivery_failure,
     record_delivery_success,
+    split_email_display_name,
 )
 
 logger = logging.getLogger(__name__)
@@ -30,6 +32,7 @@ VALID_OKTA_ACTIONS = frozenset({
     "remove_from_group",
     "account_unlock",
     "mfa_reset",
+    "create_user",
 })
 
 
@@ -262,6 +265,48 @@ def remove_from_group(installation, email: str, group_id: str) -> Tuple[bool, st
     return True, f"Okta user {email} removed from group {group_id}.", {"email": email, "user_id": user_id, "group_id": group_id}
 
 
+def create_user(
+    installation,
+    email: str,
+    *,
+    given_name: str = "",
+    family_name: str = "",
+    display_name: str = "",
+) -> Tuple[bool, str, dict]:
+    """Create and activate an Okta user (POST /api/v1/users?activate=true)."""
+    email = (email or "").strip().lower()
+    if not email or "@" not in email:
+        return False, "A valid email is required to create an Okta user.", {"email": email}
+    existing = find_user_by_email(installation, email)
+    if existing:
+        return False, f"Okta user {email} already exists.", {"email": email, "user_id": existing.get("id")}
+    given = (given_name or "").strip()
+    family = (family_name or "").strip()
+    if not given or not family:
+        derived_given, derived_family = split_email_display_name(email)
+        given = given or derived_given
+        family = family or derived_family
+    temp_password = generate_temp_password()
+    body = {
+        "profile": {
+            "firstName": given,
+            "lastName": family,
+            "email": email,
+            "login": email,
+        },
+        "credentials": {"password": {"value": temp_password}},
+    }
+    display = (display_name or "").strip()
+    if display:
+        body["profile"]["displayName"] = display
+    created = okta_api_post(installation, "/api/v1/users?activate=true", body)
+    return True, f"Okta user {email} created and activated.", {
+        "email": email,
+        "user_id": (created or {}).get("id"),
+        "temp_password": temp_password,
+    }
+
+
 def account_unlock(installation, email: str) -> Tuple[bool, str, dict]:
     user = find_user_by_email(installation, email)
     if not user:
@@ -280,7 +325,16 @@ def mfa_reset(installation, email: str) -> Tuple[bool, str, dict]:
     return True, f"Okta MFA factors reset for {email}.", {"email": email, "user_id": user_id}
 
 
-def run_okta_action(installation, action: str, *, email: str, group_id: str = "") -> Tuple[bool, str, dict]:
+def run_okta_action(
+    installation,
+    action: str,
+    *,
+    email: str,
+    group_id: str = "",
+    given_name: str = "",
+    family_name: str = "",
+    display_name: str = "",
+) -> Tuple[bool, str, dict]:
     action = (action or "").strip()
     if action not in VALID_OKTA_ACTIONS:
         return False, f"Unknown Okta action: {action}", {}
@@ -292,4 +346,12 @@ def run_okta_action(installation, action: str, *, email: str, group_id: str = ""
         return account_unlock(installation, email)
     if action == "mfa_reset":
         return mfa_reset(installation, email)
+    if action == "create_user":
+        return create_user(
+            installation,
+            email,
+            given_name=given_name,
+            family_name=family_name,
+            display_name=display_name,
+        )
     return remove_from_group(installation, email, group_id)

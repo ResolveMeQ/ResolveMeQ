@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+# Must stay aligned with VALID_*_ACTIONS in integrations.connectors.*
+_COMMON_ACTIONS = frozenset({
+    "deactivate_user",
+    "reset_password",
+    "remove_from_group",
+    "account_unlock",
+    "mfa_reset",
+    "create_user",
+})
+
 CONNECTOR_ACTIONS = {
-    "okta": frozenset({"deactivate_user", "reset_password", "remove_from_group"}),
-    "google_workspace": frozenset({"deactivate_user", "reset_password", "remove_from_group", "revoke_license"}),
-    "microsoft365": frozenset({"deactivate_user", "reset_password", "remove_from_group", "revoke_license"}),
+    "okta": _COMMON_ACTIONS,
+    "google_workspace": _COMMON_ACTIONS | frozenset({"revoke_license"}),
+    "microsoft365": _COMMON_ACTIONS | frozenset({"revoke_license"}),
 }
 
 VALID_AUTO_ACTION_CONNECTORS = frozenset(CONNECTOR_ACTIONS.keys())
@@ -40,4 +50,9 @@ def normalize_auto_action(auto_action: dict, *, step_index: int) -> dict:
         if not sku_id:
             raise ValueError(f"step {step_index + 1} revoke_license action requires sku_id")
         aa_norm["sku_id"] = sku_id[:128]
+    if action == "create_user":
+        for field in ("given_name", "family_name", "display_name"):
+            value = (auto_action.get(field) or "").strip()
+            if value:
+                aa_norm[field] = value[:128]
     return aa_norm

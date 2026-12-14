@@ -95,6 +95,17 @@ class GateTests(TestCase):
         self.assertNotEqual(decision.reason, "unsupported_provider_action")
         self.assertEqual(decision.reason, "identity_verification_required")
 
+    def test_user_onboard_passes_capability_gate(self):
+        decision = evaluate_execution(
+            team=self.team,
+            connector="okta",
+            connector_action="create_user",
+            target_account="new@example.com",
+            confirm=True,
+        )
+        self.assertNotEqual(decision.reason, "unsupported_provider_action")
+        self.assertEqual(decision.reason, "identity_verification_required")
+
     def test_agent_autonomous_intent_still_needs_verification(self):
         policy = ActionPolicy.objects.get_or_create(
             team=self.team,
