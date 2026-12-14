@@ -79,8 +79,48 @@ jobs:
             echo "⚠️  Warning: .env file does not exist. Please create it manually."
             exit 1
           fi
-          
-          # Login to GitHub Container Registry
+          ENDSSH
+
+      - name: Upsert AI_AGENT_SERVICE_KEY on VPS
+        env:
+          AI_AGENT_SERVICE_KEY: ${{ secrets.AI_AGENT_SERVICE_KEY }}
+          SSH_USER: ${{ inputs.ssh_user }}
+          VPS_HOST: ${{ inputs.vps_host }}
+          DEPLOY_PATH: ${{ inputs.deployment_path }}
+        run: |
+          if [ -z "${AI_AGENT_SERVICE_KEY}" ]; then
+            echo "AI_AGENT_SERVICE_KEY secret missing; agent analyze calls will fail closed."
+            exit 1
+          fi
+          KEY_B64=$(printf '%s' "${AI_AGENT_SERVICE_KEY}" | base64 -w0)
+          ssh "${SSH_USER}@${VPS_HOST}" \
+            DEPLOY_PATH="${DEPLOY_PATH}" \
+            KEY_B64="${KEY_B64}" \
+            python3 - <<'PY'
+          import base64
+          import os
+          from pathlib import Path
+          path = Path(os.environ["DEPLOY_PATH"]) / ".env"
+          key = base64.b64decode(os.environ["KEY_B64"].encode("ascii")).decode("utf-8")
+          lines = path.read_text().splitlines() if path.exists() else []
+          out, seen = [], False
+          for line in lines:
+              if line.startswith("AI_AGENT_SERVICE_KEY="):
+                  out.append(f"AI_AGENT_SERVICE_KEY={key}")
+                  seen = True
+              else:
+                  out.append(line)
+          if not seen:
+              out.append(f"AI_AGENT_SERVICE_KEY={key}")
+          path.write_text("\n".join(out) + "\n")
+          print("AI_AGENT_SERVICE_KEY upserted")
+          PY
+
+      - name: Login to GitHub Container Registry on VPS
+        run: |
+          ssh ${{ inputs.ssh_user }}@${{ inputs.vps_host }} << ENDSSH
+          set -e
+          cd ${{ inputs.deployment_path }}
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
           echo "✅ Logged into GitHub Container Registry"
           ENDSSH
