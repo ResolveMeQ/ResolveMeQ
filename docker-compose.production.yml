@@ -28,6 +28,7 @@ services:
 
   redis:
     image: redis:7-alpine
+    container_name: resolvemeq-redis
     restart: unless-stopped
     command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD}
     volumes:
@@ -38,7 +39,11 @@ services:
       timeout: 5s
       retries: 5
     networks:
-      - resolvemeq-backend
+      resolvemeq-backend:
+      # Shared so the agent compose project can cache on the same Redis.
+      resolvemeq-shared:
+        aliases:
+          - redis
 
   web:
     image: ghcr.io/${GITHUB_REPOSITORY_OWNER}/resolvemeq-web:${IMAGE_TAG:-latest}
