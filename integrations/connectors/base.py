@@ -73,6 +73,19 @@ def http_delete_json(
         raise ConnectorError(str(exc)) from exc
 
 
+def http_put_json(
+    url: str,
+    *,
+    body: bytes,
+    headers: dict,
+    timeout: int = DEFAULT_TIMEOUT_SECONDS,
+) -> requests.Response:
+    try:
+        return requests.put(url, data=body, headers=headers, timeout=timeout)
+    except requests.RequestException as exc:
+        raise ConnectorError(str(exc)) from exc
+
+
 def generate_temp_password(length: int = 16) -> str:
     """One-time temp password satisfying typical upper/lower/digit/symbol complexity rules."""
     alphabet = string.ascii_letters + string.digits + "!@#$%^&*"
