@@ -73,7 +73,18 @@ class GateTests(TestCase):
         self.assertFalse(decision.allowed)
         self.assertEqual(decision.reason, "global_kill_switch")
 
-    def test_unsupported_google_mfa(self):
+    def test_unsupported_okta_license_revoke(self):
+        decision = evaluate_execution(
+            team=self.team,
+            connector="okta",
+            connector_action="revoke_license",
+            target_account="a@example.com",
+            confirm=True,
+        )
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.reason, "unsupported_provider_action")
+
+    def test_google_mfa_passes_capability_gate(self):
         decision = evaluate_execution(
             team=self.team,
             connector="google_workspace",
@@ -81,8 +92,8 @@ class GateTests(TestCase):
             target_account="a@example.com",
             confirm=True,
         )
-        self.assertFalse(decision.allowed)
-        self.assertEqual(decision.reason, "unsupported_provider_action")
+        self.assertNotEqual(decision.reason, "unsupported_provider_action")
+        self.assertEqual(decision.reason, "identity_verification_required")
 
     def test_agent_autonomous_intent_still_needs_verification(self):
         policy = ActionPolicy.objects.get_or_create(
