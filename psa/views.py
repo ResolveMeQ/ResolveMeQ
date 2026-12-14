@@ -117,12 +117,13 @@ def psa_configure(request):
     provider = (request.data.get("provider") or PSAProvider.CONNECTWISE).strip().lower()
     if provider not in ADAPTERS:
         return Response({"error": f"Unknown provider: {provider}"}, status=400)
-    if provider != PSAProvider.CONNECTWISE:
+    adapter_cls = ADAPTERS[provider]
+    if not getattr(adapter_cls, "implemented", False):
         return Response(
             {
                 "error": (
-                    f"{provider} is registered but not implemented. "
-                    "ConnectWise Manage is the only supported PSA in Phase 5."
+                    f"{provider} is registered but not implemented yet. "
+                    "Supported PSAs: ConnectWise Manage, Autotask."
                 )
             },
             status=400,
@@ -133,17 +134,48 @@ def psa_configure(request):
     public_key = (request.data.get("public_key") or "").strip()
     private_key = (request.data.get("private_key") or "").strip()
     client_id = (request.data.get("client_id") or "").strip()
-    if not api_host or not company_id or not public_key or not private_key or not client_id:
-        return Response(
-            {
-                "error": "api_host, company_id, public_key, private_key, and client_id are required."
-            },
-            status=400,
-        )
+    default_board_id = (request.data.get("default_board_id") or "").strip()
+
+    if provider == PSAProvider.CONNECTWISE:
+        if not api_host or not company_id or not public_key or not private_key or not client_id:
+            return Response(
+                {
+                    "error": (
+                        "api_host, company_id, public_key, private_key, and client_id "
+                        "are required for ConnectWise."
+                    )
+                },
+                status=400,
+            )
+    elif provider == PSAProvider.AUTOTASK:
+        # api_host optional (zone auto-discover); company_id unused for auth
+        if not public_key or not private_key or not client_id:
+            return Response(
+                {
+                    "error": (
+                        "Username (public_key), Secret (private_key), and "
+                        "ApiIntegrationCode (client_id) are required for Autotask."
+                    )
+                },
+                status=400,
+            )
+        if not default_board_id:
+            return Response(
+                {"error": "default_board_id (Autotask queue ID) is required."},
+                status=400,
+            )
+    else:
+        return Response({"error": f"Unsupported provider: {provider}"}, status=400)
 
     PSAConnection.objects.filter(resolvemeq_team=team, provider=provider, is_active=True).update(
         is_active=False
     )
+    # Only one active PSA connection per team (unique constraint is per provider;
+    # deactivate any other active providers so sync has a single destination).
+    PSAConnection.objects.filter(resolvemeq_team=team, is_active=True).exclude(
+        provider=provider
+    ).update(is_active=False)
+
     conn = PSAConnection.objects.create(
         resolvemeq_team=team,
         provider=provider,
@@ -153,7 +185,7 @@ def psa_configure(request):
         public_key=public_key,
         private_key=private_key,
         client_id=client_id,
-        default_board_id=(request.data.get("default_board_id") or "").strip()[:32],
+        default_board_id=default_board_id[:32],
         sync_tickets=bool(request.data.get("sync_tickets", True)),
         sync_notes=bool(request.data.get("sync_notes", True)),
         sync_status=bool(request.data.get("sync_status", True)),

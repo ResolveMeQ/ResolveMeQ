@@ -28,7 +28,7 @@ from tickets.services import create_ticket_with_reporter
 @override_settings(TEST_DISABLE_AGENT=True)
 class PSAAdapterRegistryTests(TestCase):
     def test_stubs_raise_not_implemented(self):
-        for provider in ("autotask", "halopsa", "ninjaone"):
+        for provider in ("halopsa", "ninjaone"):
             adapter = get_adapter(provider, connection=None)
             self.assertFalse(adapter.implemented)
             with self.assertRaises(PSANotImplementedError):
@@ -42,6 +42,14 @@ class PSAAdapterRegistryTests(TestCase):
         adapter = get_adapter("connectwise", conn)
         self.assertTrue(adapter.implemented)
         self.assertIsInstance(adapter, ConnectWiseAdapter)
+
+    def test_autotask_is_implemented(self):
+        from psa.adapters.autotask import AutotaskAdapter
+
+        conn = MagicMock()
+        adapter = get_adapter("autotask", conn)
+        self.assertTrue(adapter.implemented)
+        self.assertIsInstance(adapter, AutotaskAdapter)
 
 
 @override_settings(TEST_DISABLE_AGENT=True)
@@ -262,11 +270,28 @@ class PSAConfigureAPITests(TestCase):
             PSAConnection.objects.filter(resolvemeq_team=self.team, is_active=True).exists()
         )
 
-    def test_reject_unimplemented_provider(self):
+    def test_configure_autotask(self):
         resp = self.client.post(
             f"/api/psa/configure/?team_id={self.team.id}",
             {
                 "provider": "autotask",
+                "public_key": "api@example.com",
+                "private_key": "secret",
+                "client_id": "integration-code",
+                "default_board_id": "29683488",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201)
+        conn = PSAConnection.objects.get(resolvemeq_team=self.team, is_active=True)
+        self.assertEqual(conn.provider, PSAProvider.AUTOTASK)
+        self.assertEqual(conn.default_board_id, "29683488")
+
+    def test_reject_unimplemented_provider(self):
+        resp = self.client.post(
+            f"/api/psa/configure/?team_id={self.team.id}",
+            {
+                "provider": "halopsa",
                 "api_host": "x",
                 "company_id": "x",
                 "public_key": "x",
@@ -277,3 +302,69 @@ class PSAConfigureAPITests(TestCase):
         )
         self.assertEqual(resp.status_code, 400)
         self.assertIn("not implemented", resp.data["error"].lower())
+
+
+@override_settings(TEST_DISABLE_AGENT=True)
+class AutotaskAdapterUnitTests(TestCase):
+    def setUp(self):
+        self.conn = MagicMock()
+        self.conn.api_host = "webservices16.autotask.net"
+        self.conn.public_key = "api@example.com"
+        self.conn.private_key = "secret"
+        self.conn.client_id = "integration-code"
+        self.conn.default_board_id = "100"
+        self.conn.webhook_secret = "whsec"
+        self.conn.failure_count = 0
+        self.conn.circuit_open_until = None
+
+    @patch("psa.adapters.autotask.http_post_json")
+    def test_create_ticket_posts_queue_and_company(self, mock_post):
+        from psa.adapters.autotask import AutotaskAdapter
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = '{"itemId": 777}'
+        mock_resp.content = b'{"itemId": 777}'
+        mock_resp.json.return_value = {"itemId": 777}
+        mock_post.return_value = mock_resp
+
+        adapter = AutotaskAdapter(self.conn)
+        ref = adapter.create_ticket(
+            company_external_id="50",
+            summary="New hire",
+            description="Provision accounts",
+            status_external_id="1",
+        )
+        self.assertEqual(ref.external_id, "777")
+        body = json.loads(mock_post.call_args.kwargs["body"].decode("utf-8"))
+        self.assertEqual(body["companyID"], 50)
+        self.assertEqual(body["queueID"], 100)
+        self.assertEqual(body["status"], 1)
+
+    @patch("psa.adapters.autotask.http_patch_json")
+    def test_update_status_patches_ticket(self, mock_patch):
+        from psa.adapters.autotask import AutotaskAdapter
+
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = "{}"
+        mock_resp.content = b"{}"
+        mock_resp.json.return_value = {}
+        mock_patch.return_value = mock_resp
+
+        adapter = AutotaskAdapter(self.conn)
+        adapter.update_status("777", "5")
+        body = json.loads(mock_patch.call_args.kwargs["body"].decode("utf-8"))
+        self.assertEqual(body, {"id": 777, "status": 5})
+
+    def test_verify_webhook_token(self):
+        from psa.adapters.autotask import AutotaskAdapter
+
+        adapter = AutotaskAdapter(self.conn)
+        req = MagicMock()
+        req.headers = {"X-ResolveMeQ-PSA-Token": "whsec"}
+        req.GET = {}
+        req.body = b"{}"
+        self.assertTrue(adapter.verify_webhook(req))
+        req.headers = {"X-ResolveMeQ-PSA-Token": "wrong"}
+        self.assertFalse(adapter.verify_webhook(req))

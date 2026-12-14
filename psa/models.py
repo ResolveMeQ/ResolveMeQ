@@ -17,7 +17,7 @@ def _default_webhook_secret() -> str:
 
 class PSAProvider(models.TextChoices):
     CONNECTWISE = "connectwise", "ConnectWise Manage"
-    AUTOTASK = "autotask", "Autotask (unimplemented)"
+    AUTOTASK = "autotask", "Autotask"
     HALOPSA = "halopsa", "HaloPSA (unimplemented)"
     NINJAONE = "ninjaone", "NinjaOne (unimplemented)"
 
@@ -38,28 +38,36 @@ class PSAConnection(models.Model):
         default=PSAProvider.CONNECTWISE,
         db_index=True,
     )
-    # ConnectWise Manage fields (ignored / unused by stubs)
+    # Provider credential fields (ConnectWise + Autotask reuse columns):
+    # CW: api_host, company_id, public_key, private_key, client_id, default_board_id=board
+    # AT: api_host=zone (optional), public_key=Username, private_key=Secret,
+    #     client_id=ApiIntegrationCode, default_board_id=queueID
     api_host = models.CharField(
         max_length=255,
         blank=True,
         default="",
-        help_text="e.g. api-na.myconnectwise.net",
+        help_text="CW: api-na.myconnectwise.net — AT: webservicesN.autotask.net (optional).",
     )
     codebase = models.CharField(max_length=64, blank=True, default="v4_6_release")
     company_id = models.CharField(
         max_length=64,
         blank=True,
         default="",
-        help_text="ConnectWise company identifier used in Basic auth.",
+        help_text="ConnectWise company identifier used in Basic auth (unused for Autotask).",
     )
     public_key = EncryptedTextField(blank=True, default="")
     private_key = EncryptedTextField(blank=True, default="")
     client_id = EncryptedTextField(
         blank=True,
         default="",
-        help_text="Developer Network clientId header value.",
+        help_text="CW: Developer Network clientId — AT: ApiIntegrationCode.",
     )
-    default_board_id = models.CharField(max_length=32, blank=True, default="")
+    default_board_id = models.CharField(
+        max_length=32,
+        blank=True,
+        default="",
+        help_text="CW: default board ID — AT: default queue ID.",
+    )
     webhook_secret = models.CharField(max_length=64, default=_default_webhook_secret)
 
     sync_tickets = models.BooleanField(default=True)
