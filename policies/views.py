@@ -10,7 +10,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from base.team_permissions import user_can_manage_integrations, user_is_team_owner
-from policies.capabilities import capability_matrix
+from policies.capabilities import capability_matrix, capability_notes
 from policies.earned_autonomy import compute_action_performance, team_performance_report
 from policies.gate import (
     ensure_default_policies,
@@ -78,6 +78,7 @@ def _policy_to_dict(p: ActionPolicy) -> dict:
 def capabilities(request):
     return Response({
         "providers": capability_matrix(),
+        "notes": capability_notes(),
         "action_types": [{"value": a.value, "label": a.label} for a in ActionType],
         "modes": [{"value": m.value, "label": m.label} for m in PolicyMode],
         "global_kill_switch": global_kill_switch_on(),

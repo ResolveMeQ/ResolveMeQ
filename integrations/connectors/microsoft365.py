@@ -225,6 +225,27 @@ def user_has_license(installation, email: str, sku_id: str) -> Tuple[bool, str]:
     return False, f"User does not have Microsoft license SKU {sku_id}."
 
 
+def user_in_group(installation, email: str, group_id: str) -> Tuple[bool, str]:
+    group_id = (group_id or "").strip()
+    if not group_id:
+        return False, "group_id is required for group membership check."
+    user = find_user_by_email(installation, email)
+    if not user:
+        return False, f"No Microsoft 365 user with email {email}."
+    user_id = user.get("id")
+    result = graph_api_post(
+        installation,
+        f"/users/{user_id}/checkMemberGroups",
+        {"groupIds": [group_id]},
+    )
+    matched = result if isinstance(result, list) else (result or {}).get("value") or []
+    if not isinstance(matched, list):
+        matched = []
+    if group_id in [str(g) for g in matched]:
+        return True, f"User is in Microsoft 365 group {group_id}."
+    return False, f"User is not in Microsoft 365 group {group_id}."
+
+
 def run_microsoft_check(
     installation,
     check: str,
@@ -402,15 +423,19 @@ def account_unlock(installation, email: str) -> Tuple[bool, str, dict]:
 
 def mfa_reset(installation, email: str) -> Tuple[bool, str, dict]:
     """
-    Revoke sign-in sessions. Full auth-method deletion requires broader Graph
-    permissions and is not claimed here unless those scopes are present.
+    Honest M365 behavior: revoke sign-in sessions only.
+
+    Default MICROSOFT365_SCOPES do not include UserAuthenticationMethod.* so
+    this is not a true MFA-factor reset (unlike Okta reset_factors / Google
+    twoStepVerification.turnOff). Callers and the autonomy UI must treat it
+    as session revoke.
     """
     user = find_user_by_email(installation, email)
     if not user:
         return False, f"No Microsoft 365 user with email {email}.", {"email": email}
     user_id = user.get("id")
     graph_api_post(installation, f"/users/{user_id}/revokeSignInSessions", {})
-    return True, f"Sign-in sessions revoked for Microsoft 365 user {email}.", {
+    return True, f"Sign-in sessions revoked for Microsoft 365 user {email} (not MFA method removal).", {
         "email": email,
         "user_id": user_id,
         "note": "Session revocation only; auth-method removal needs additional Graph scopes.",

@@ -243,3 +243,102 @@ class DemotionTests(TestCase):
         report = compute_action_performance(team, ActionType.PASSWORD_RESET)
         self.assertFalse(report["eligible_for_autonomous"])
         self.assertEqual(report["sample_size"], 0)
+
+
+@override_settings(TEST_DISABLE_AGENT=True)
+class PostcheckHonestyTests(TestCase):
+    def test_microsoft_add_to_group_requires_membership(self):
+        from policies.postcheck import run_postcheck
+
+        with patch(
+            "integrations.connectors.microsoft365.get_active_installation",
+            return_value=object(),
+        ), patch(
+            "integrations.connectors.microsoft365.find_user_by_email",
+            return_value={"id": "u1", "accountEnabled": True},
+        ), patch(
+            "integrations.connectors.microsoft365.user_in_group",
+            return_value=(True, "User is in Microsoft 365 group g1."),
+        ):
+            ok, msg, meta = run_postcheck(
+                connector="microsoft365",
+                action="add_to_group",
+                email="a@example.com",
+                team_id=1,
+                detail={"group_id": "g1"},
+            )
+        self.assertTrue(ok)
+        self.assertIn("group", msg.lower())
+        self.assertEqual(meta.get("group_id"), "g1")
+
+    def test_microsoft_add_to_group_fails_without_membership(self):
+        from policies.postcheck import run_postcheck
+
+        with patch(
+            "integrations.connectors.microsoft365.get_active_installation",
+            return_value=object(),
+        ), patch(
+            "integrations.connectors.microsoft365.find_user_by_email",
+            return_value={"id": "u1", "accountEnabled": True},
+        ), patch(
+            "integrations.connectors.microsoft365.user_in_group",
+            return_value=(False, "User is not in Microsoft 365 group g1."),
+        ):
+            ok, msg, _meta = run_postcheck(
+                connector="microsoft365",
+                action="add_to_group",
+                email="a@example.com",
+                team_id=1,
+                detail={"group_id": "g1"},
+            )
+        self.assertFalse(ok)
+
+    def test_microsoft_mfa_ack_is_session_only(self):
+        from policies.postcheck import run_postcheck
+
+        with patch(
+            "integrations.connectors.microsoft365.get_active_installation",
+            return_value=object(),
+        ), patch(
+            "integrations.connectors.microsoft365.find_user_by_email",
+            return_value={"id": "u1", "accountEnabled": True},
+        ):
+            ok, msg, meta = run_postcheck(
+                connector="microsoft365",
+                action="mfa_reset",
+                email="a@example.com",
+                team_id=1,
+                detail={},
+            )
+        self.assertTrue(ok)
+        self.assertEqual(msg, "session_revoke_ack_mfa_methods_unverified")
+        self.assertIn("revokeSignInSessions", meta.get("note", ""))
+
+    def test_google_mfa_checks_2sv_flags(self):
+        from policies.postcheck import run_postcheck
+
+        with patch(
+            "integrations.connectors.google_workspace.get_active_installation",
+            return_value=object(),
+        ), patch(
+            "integrations.connectors.google_workspace.find_user_by_email",
+            return_value={"suspended": False, "isEnrolledIn2Sv": False, "isEnforcedIn2Sv": False},
+        ):
+            ok, _msg, meta = run_postcheck(
+                connector="google_workspace",
+                action="mfa_reset",
+                email="a@example.com",
+                team_id=1,
+                detail={},
+            )
+        self.assertTrue(ok)
+        self.assertFalse(meta.get("isEnrolledIn2Sv"))
+
+    def test_capability_notes_include_m365_mfa(self):
+        from policies.capabilities import capability_notes
+        from policies.models import ActionType
+
+        notes = capability_notes()
+        self.assertIn("microsoft365", notes)
+        self.assertIn(ActionType.MFA_RESET, notes["microsoft365"])
+        self.assertIn("session", notes["microsoft365"][ActionType.MFA_RESET].lower())
