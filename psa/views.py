@@ -123,7 +123,7 @@ def psa_configure(request):
             {
                 "error": (
                     f"{provider} is registered but not implemented yet. "
-                    "Supported PSAs: ConnectWise Manage, Autotask."
+                    "Supported: ConnectWise Manage, Autotask, NinjaOne."
                 )
             },
             status=400,
@@ -164,6 +164,24 @@ def psa_configure(request):
                 {"error": "default_board_id (Autotask queue ID) is required."},
                 status=400,
             )
+    elif provider == PSAProvider.NINJAONE:
+        if not client_id or not private_key:
+            return Response(
+                {
+                    "error": (
+                        "OAuth client_id and client_secret (private_key) are required "
+                        "for NinjaOne."
+                    )
+                },
+                status=400,
+            )
+        if not default_board_id:
+            return Response(
+                {"error": "default_board_id (NinjaOne ticketFormId) is required."},
+                status=400,
+            )
+        if not api_host:
+            api_host = "app.ninjaone.com"
     else:
         return Response({"error": f"Unsupported provider: {provider}"}, status=400)
 

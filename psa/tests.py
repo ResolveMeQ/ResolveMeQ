@@ -28,7 +28,7 @@ from tickets.services import create_ticket_with_reporter
 @override_settings(TEST_DISABLE_AGENT=True)
 class PSAAdapterRegistryTests(TestCase):
     def test_stubs_raise_not_implemented(self):
-        for provider in ("halopsa", "ninjaone"):
+        for provider in ("halopsa",):
             adapter = get_adapter(provider, connection=None)
             self.assertFalse(adapter.implemented)
             with self.assertRaises(PSANotImplementedError):
@@ -50,6 +50,14 @@ class PSAAdapterRegistryTests(TestCase):
         adapter = get_adapter("autotask", conn)
         self.assertTrue(adapter.implemented)
         self.assertIsInstance(adapter, AutotaskAdapter)
+
+    def test_ninjaone_is_implemented(self):
+        from psa.adapters.ninjaone import NinjaOneAdapter
+
+        conn = MagicMock()
+        adapter = get_adapter("ninjaone", conn)
+        self.assertTrue(adapter.implemented)
+        self.assertIsInstance(adapter, NinjaOneAdapter)
 
 
 @override_settings(TEST_DISABLE_AGENT=True)
@@ -287,6 +295,23 @@ class PSAConfigureAPITests(TestCase):
         self.assertEqual(conn.provider, PSAProvider.AUTOTASK)
         self.assertEqual(conn.default_board_id, "29683488")
 
+    def test_configure_ninjaone(self):
+        resp = self.client.post(
+            f"/api/psa/configure/?team_id={self.team.id}",
+            {
+                "provider": "ninjaone",
+                "client_id": "oauth-client",
+                "private_key": "oauth-secret",
+                "default_board_id": "42",
+            },
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 201)
+        conn = PSAConnection.objects.get(resolvemeq_team=self.team, is_active=True)
+        self.assertEqual(conn.provider, PSAProvider.NINJAONE)
+        self.assertEqual(conn.api_host, "app.ninjaone.com")
+        self.assertEqual(conn.default_board_id, "42")
+
     def test_reject_unimplemented_provider(self):
         resp = self.client.post(
             f"/api/psa/configure/?team_id={self.team.id}",
@@ -361,6 +386,79 @@ class AutotaskAdapterUnitTests(TestCase):
         from psa.adapters.autotask import AutotaskAdapter
 
         adapter = AutotaskAdapter(self.conn)
+        req = MagicMock()
+        req.headers = {"X-ResolveMeQ-PSA-Token": "whsec"}
+        req.GET = {}
+        req.body = b"{}"
+        self.assertTrue(adapter.verify_webhook(req))
+        req.headers = {"X-ResolveMeQ-PSA-Token": "wrong"}
+        self.assertFalse(adapter.verify_webhook(req))
+
+
+@override_settings(TEST_DISABLE_AGENT=True)
+class NinjaOneAdapterUnitTests(TestCase):
+    def setUp(self):
+        self.conn = MagicMock()
+        self.conn.pk = "ninja-conn-1"
+        self.conn.api_host = "app.ninjaone.com"
+        self.conn.client_id = "oauth-client"
+        self.conn.private_key = "oauth-secret"
+        self.conn.public_key = ""
+        self.conn.default_board_id = "42"
+        self.conn.webhook_secret = "whsec"
+        self.conn.failure_count = 0
+        self.conn.circuit_open_until = None
+
+    @patch("psa.adapters.ninjaone.cache")
+    @patch("psa.adapters.ninjaone.http_post_json")
+    def test_create_ticket_posts_form_and_client(self, mock_post, mock_cache):
+        from psa.adapters.ninjaone import NinjaOneAdapter
+
+        mock_cache.get.return_value = "tok"
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = '{"id": 9001}'
+        mock_resp.content = b'{"id": 9001}'
+        mock_resp.json.return_value = {"id": 9001}
+        mock_post.return_value = mock_resp
+
+        adapter = NinjaOneAdapter(self.conn)
+        ref = adapter.create_ticket(
+            company_external_id="10",
+            summary="Disk full",
+            description="C: at 98%",
+            status_external_id="1000",
+        )
+        self.assertEqual(ref.external_id, "9001")
+        body = json.loads(mock_post.call_args.kwargs["body"].decode("utf-8"))
+        self.assertEqual(body["clientId"], 10)
+        self.assertEqual(body["ticketFormId"], 42)
+        self.assertEqual(body["subject"], "Disk full")
+        self.assertEqual(body["status"], "1000")
+
+    @patch("psa.adapters.ninjaone.cache")
+    @patch("psa.adapters.ninjaone.http_put_json")
+    def test_update_status_puts_ticket(self, mock_put, mock_cache):
+        from psa.adapters.ninjaone import NinjaOneAdapter
+
+        mock_cache.get.return_value = "tok"
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = "{}"
+        mock_resp.content = b"{}"
+        mock_resp.json.return_value = {}
+        mock_put.return_value = mock_resp
+
+        adapter = NinjaOneAdapter(self.conn)
+        adapter.update_status("9001", "1005")
+        body = json.loads(mock_put.call_args.kwargs["body"].decode("utf-8"))
+        self.assertEqual(body, {"status": "1005"})
+        self.assertIn("/ticketing/ticket/9001", mock_put.call_args.args[0])
+
+    def test_verify_webhook_token(self):
+        from psa.adapters.ninjaone import NinjaOneAdapter
+
+        adapter = NinjaOneAdapter(self.conn)
         req = MagicMock()
         req.headers = {"X-ResolveMeQ-PSA-Token": "whsec"}
         req.GET = {}
