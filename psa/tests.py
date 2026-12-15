@@ -466,3 +466,103 @@ class NinjaOneAdapterUnitTests(TestCase):
         self.assertTrue(adapter.verify_webhook(req))
         req.headers = {"X-ResolveMeQ-PSA-Token": "wrong"}
         self.assertFalse(adapter.verify_webhook(req))
+
+    def test_parse_condition_triggered(self):
+        from psa.adapters.ninjaone import NinjaOneAdapter
+
+        adapter = NinjaOneAdapter(self.conn)
+        payload = {
+            "id": 327451,
+            "activityType": "CONDITION",
+            "statusCode": "TRIGGERED",
+            "seriesUid": "d0d19953",
+            "deviceId": 62,
+            "organizationId": 10,
+            "severity": "MAJOR",
+            "sourceName": "Server Offline",
+            "message": "Device ABC is offline",
+            "device": {"displayName": "ABC-RAS01", "organizationId": 10},
+        }
+        req = MagicMock()
+        req.body = json.dumps(payload).encode("utf-8")
+        event = adapter.parse_webhook(req)
+        self.assertEqual(event.event_type, "alert.triggered")
+        self.assertEqual(event.series_uid, "d0d19953")
+        self.assertEqual(event.device_name, "ABC-RAS01")
+        self.assertEqual(event.organization_external_id, "10")
+        self.assertIn("Server Offline", event.summary)
+
+
+@override_settings(TEST_DISABLE_AGENT=True)
+class NinjaOneAlertSyncTests(TestCase):
+    def setUp(self):
+        from base.models import UserPreferences
+
+        self.owner = User.objects.create_user(username="ninja1", email="n1@example.com", password="pw")
+        self.team = Team.objects.create(name="Ninja Hub", owner=self.owner)
+        self.team.members.add(self.owner)
+        prefs, _ = UserPreferences.objects.get_or_create(user=self.owner)
+        prefs.active_team = self.team
+        prefs.save()
+        self.conn = PSAConnection.objects.create(
+            resolvemeq_team=self.team,
+            provider=PSAProvider.NINJAONE,
+            client_id="cid",
+            private_key="sec",
+            default_board_id="1",
+            api_host="app.ninjaone.com",
+            is_active=True,
+            installed_by=self.owner,
+        )
+
+    def test_alert_triggered_creates_ticket(self):
+        from psa.adapters.base import PSAWebhookEvent
+        from psa.sync import ALERT_EXTERNAL_SYSTEM, apply_inbound_event
+        from tickets.models import ExternalReference, Ticket
+
+        event = PSAWebhookEvent(
+            provider="ninjaone",
+            event_type="alert.triggered",
+            summary="NinjaOne: Server Offline (ABC)",
+            note_text="Device ABC is offline",
+            series_uid="series-1",
+            organization_external_id="10",
+            device_external_id="62",
+            device_name="ABC",
+            severity="MAJOR",
+            idempotency_key="in:alert:series-1:1",
+        )
+        result = apply_inbound_event(self.conn, event)
+        self.assertEqual(result["disposition"], "alert_created")
+        ticket = Ticket.objects.get(ticket_id=result["ticket_id"])
+        self.assertEqual(ticket.source, "api")
+        self.assertIn("ninjaone", ticket.tags)
+        ref = ExternalReference.objects.get(system=ALERT_EXTERNAL_SYSTEM, external_id="series-1")
+        self.assertEqual(ref.ticket_id, ticket.pk)
+
+    def test_alert_reset_resolves_ticket(self):
+        from psa.adapters.base import PSAWebhookEvent
+        from psa.sync import apply_inbound_event
+
+        triggered = PSAWebhookEvent(
+            provider="ninjaone",
+            event_type="alert.triggered",
+            summary="NinjaOne: Disk",
+            note_text="Disk full",
+            series_uid="series-2",
+            idempotency_key="in:alert:series-2:1",
+        )
+        created = apply_inbound_event(self.conn, triggered)
+        reset = PSAWebhookEvent(
+            provider="ninjaone",
+            event_type="alert.reset",
+            note_text="Condition cleared",
+            series_uid="series-2",
+            idempotency_key="in:alert:series-2:2",
+        )
+        result = apply_inbound_event(self.conn, reset)
+        self.assertEqual(result["disposition"], "alert_reset")
+        from tickets.models import Ticket
+
+        ticket = Ticket.objects.get(ticket_id=created["ticket_id"])
+        self.assertEqual(ticket.status, "resolved")
