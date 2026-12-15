@@ -25,8 +25,8 @@ PROVIDER_CAPABILITIES: Dict[str, Set[str]] = {
         ActionType.GROUP_REMOVE,
         ActionType.LICENSE_ASSIGN,  # assignLicense addLicenses
         ActionType.LICENSE_REVOKE,
-        ActionType.ACCOUNT_UNLOCK,  # accountEnabled=true
-        ActionType.MFA_RESET,  # auth method removal / revoke sessions
+        ActionType.ACCOUNT_UNLOCK,  # accountEnabled=true (re-enable, not lockout unlock)
+        ActionType.MFA_RESET,  # session revoke only — not auth-method removal
     },
     "google_workspace": {
         ActionType.PASSWORD_RESET,
@@ -41,6 +41,24 @@ PROVIDER_CAPABILITIES: Dict[str, Set[str]] = {
     },
     # Okta has no LICENSE_ASSIGN/REVOKE: no SKU license API; app/entitlement
     # assign is tenant-specific and not a safe generic connector action yet.
+}
+
+# Honest per-provider notes for the autonomy UI (supported cells only).
+PROVIDER_ACTION_NOTES: Dict[str, Dict[str, str]] = {
+    "microsoft365": {
+        ActionType.MFA_RESET: (
+            "Revokes sign-in sessions only. Does not remove MFA methods "
+            "(that needs UserAuthenticationMethod Graph scopes)."
+        ),
+        ActionType.ACCOUNT_UNLOCK: "Sets accountEnabled=true (re-enable), not lockout unlock.",
+    },
+    "google_workspace": {
+        ActionType.ACCOUNT_UNLOCK: "Unsuspends the user; not a lockout unlock API.",
+        ActionType.MFA_RESET: "Turns off 2-Step Verification via Admin SDK.",
+    },
+    "okta": {
+        ActionType.MFA_RESET: "Resets enrolled MFA factors (lifecycle/reset_factors).",
+    },
 }
 
 
@@ -65,4 +83,18 @@ def capability_matrix() -> Dict[str, Dict[str, bool]]:
     out: Dict[str, Dict[str, bool]] = {}
     for connector, supported in PROVIDER_CAPABILITIES.items():
         out[connector] = {a: a in supported for a in actions}
+    return out
+
+
+def capability_notes() -> Dict[str, Dict[str, str]]:
+    """Return non-empty honesty notes for supported provider/action pairs."""
+    out: Dict[str, Dict[str, str]] = {}
+    for connector, notes in PROVIDER_ACTION_NOTES.items():
+        filtered = {
+            action: note
+            for action, note in notes.items()
+            if provider_supports(connector, action) and (note or "").strip()
+        }
+        if filtered:
+            out[connector] = filtered
     return out

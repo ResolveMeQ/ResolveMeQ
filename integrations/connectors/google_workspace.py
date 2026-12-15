@@ -217,6 +217,27 @@ def user_has_license(installation, email: str, sku_id: str) -> Tuple[bool, str]:
     return False, f"User does not have Google license SKU {sku_id}."
 
 
+def user_in_group(installation, email: str, group_id: str) -> Tuple[bool, str]:
+    group_id = (group_id or "").strip()
+    if not group_id:
+        return False, "group_id is required for group membership check."
+    user = find_user_by_email(installation, email)
+    if not user:
+        return False, f"No Google Workspace user with email {email}."
+    encoded_group = urllib.parse.quote(group_id, safe="")
+    encoded_member = urllib.parse.quote(email, safe="")
+    data = google_api_get(
+        installation,
+        f"{GOOGLE_DIRECTORY_API}/groups/{encoded_group}/hasMember/{encoded_member}",
+    )
+    # google_api_get returns None on HTTP 404 (member absent / unknown group).
+    if data is None:
+        return False, f"User is not in Google group {group_id}."
+    if bool((data or {}).get("isMember")):
+        return True, f"User is in Google group {group_id}."
+    return False, f"User is not in Google group {group_id}."
+
+
 def run_google_check(
     installation,
     check: str,
