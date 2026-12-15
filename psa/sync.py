@@ -19,6 +19,7 @@ from psa.models import (
 logger = logging.getLogger(__name__)
 
 EXTERNAL_SYSTEM = "psa"
+ALERT_EXTERNAL_SYSTEM = "ninjaone_alert"
 
 
 def _active_connection_for_team(team) -> Optional[PSAConnection]:
@@ -338,6 +339,180 @@ def hashlib_text(text: str) -> str:
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
 
 
+def _client_team_for_psa_company(connection: PSAConnection, psa_company_id: str):
+    if not psa_company_id:
+        return None
+    mapping = PSACompanyMapping.objects.filter(
+        connection=connection, psa_company_id=str(psa_company_id)
+    ).select_related("client_team").first()
+    return mapping.client_team if mapping else None
+
+
+def _handle_alert_event(connection: PSAConnection, event: PSAWebhookEvent, *, key: str) -> dict:
+    """Create/update ResolveMeQ tickets from RMM CONDITION alerts (NinjaOne)."""
+    from tickets.models import ExternalReference, Ticket, TicketInteraction
+
+    series = (event.series_uid or "").strip()
+    if not series:
+        _record(
+            connection=connection,
+            direction=PSASyncLog.Direction.INBOUND,
+            action=event.event_type or "alert",
+            idempotency_key=key,
+            status=PSASyncLog.Status.SKIPPED,
+            detail="Missing alert series_uid",
+        )
+        return {"ok": True, "disposition": "skipped"}
+
+    ref = (
+        ExternalReference.objects.filter(
+            system=ALERT_EXTERNAL_SYSTEM,
+            external_id=series[:128],
+        )
+        .select_related("ticket", "ticket__team")
+        .first()
+    )
+
+    if event.event_type == "alert.reset":
+        if not ref:
+            _record(
+                connection=connection,
+                direction=PSASyncLog.Direction.INBOUND,
+                action="alert.reset",
+                idempotency_key=key,
+                status=PSASyncLog.Status.SKIPPED,
+                detail="No open alert ticket for series",
+                metadata={"series_uid": series},
+            )
+            return {"ok": True, "disposition": "unlinked"}
+        ticket = ref.ticket
+        note = (event.note_text or "NinjaOne condition reset.").strip()
+        TicketInteraction.objects.create(
+            ticket=ticket,
+            user=ticket.user,
+            interaction_type="user_message",
+            content=f"[NinjaOne alert cleared] {note}",
+        )
+        did_resolve = False
+        if ticket.status not in {"resolved", "closed"}:
+            ticket.status = "resolved"
+            ticket.save(update_fields=["status", "updated_at"])
+            did_resolve = True
+        _record(
+            connection=connection,
+            ticket=ticket,
+            direction=PSASyncLog.Direction.INBOUND,
+            action="alert.reset",
+            idempotency_key=key,
+            status=PSASyncLog.Status.SUCCESS,
+            metadata={"series_uid": series, "resolved": did_resolve},
+        )
+        return {
+            "ok": True,
+            "disposition": "alert_reset",
+            "ticket_id": ticket.ticket_id,
+        }
+
+    # alert.triggered
+    if ref and ref.ticket and ref.ticket.status not in {"resolved", "closed"}:
+        ticket = ref.ticket
+        note = (event.note_text or event.summary or "NinjaOne condition re-triggered.").strip()
+        TicketInteraction.objects.create(
+            ticket=ticket,
+            user=ticket.user,
+            interaction_type="user_message",
+            content=f"[NinjaOne alert] {note}",
+        )
+        _record(
+            connection=connection,
+            ticket=ticket,
+            direction=PSASyncLog.Direction.INBOUND,
+            action="alert.triggered",
+            idempotency_key=key,
+            status=PSASyncLog.Status.SUCCESS,
+            metadata={"series_uid": series, "disposition": "note_on_existing"},
+        )
+        return {
+            "ok": True,
+            "disposition": "alert_updated",
+            "ticket_id": ticket.ticket_id,
+        }
+
+    team = _client_team_for_psa_company(connection, event.organization_external_id)
+    if team is None:
+        team = connection.resolvemeq_team
+    owner = getattr(team, "owner", None) or getattr(connection.resolvemeq_team, "owner", None)
+    if owner is None:
+        _record(
+            connection=connection,
+            direction=PSASyncLog.Direction.INBOUND,
+            action="alert.triggered",
+            idempotency_key=key,
+            status=PSASyncLog.Status.FAILED,
+            detail="No team owner to attribute inbound alert ticket",
+            metadata={"series_uid": series},
+        )
+        return {"ok": False, "disposition": "no_owner"}
+
+    issue = (event.summary or "NinjaOne alert")[:100]
+    description_parts = [
+        event.note_text or event.summary or "NinjaOne condition triggered.",
+        f"Device: {event.device_name or event.device_external_id or 'unknown'}",
+        f"Severity: {event.severity or 'unknown'}",
+        f"Series: {series}",
+    ]
+    if event.organization_external_id:
+        description_parts.append(f"Organization ID: {event.organization_external_id}")
+    description = "\n".join(description_parts)
+
+    with transaction.atomic():
+        ticket = Ticket.objects.create(
+            user=owner,
+            team=team,
+            issue_type=issue,
+            status="new",
+            description=description[:4000],
+            category="other",
+            source="api",
+            tags=["ninjaone", "rmm-alert"],
+        )
+        TicketInteraction.objects.create(
+            ticket=ticket,
+            user=owner,
+            interaction_type="user_message",
+            content=f"Ticket created from NinjaOne alert: {description[:1500]}",
+        )
+        ExternalReference.objects.update_or_create(
+            ticket=ticket,
+            system=ALERT_EXTERNAL_SYSTEM,
+            defaults={
+                "external_id": series[:128],
+                "external_url": "",
+                "metadata": {
+                    "provider": connection.provider,
+                    "device_id": event.device_external_id,
+                    "organization_id": event.organization_external_id,
+                    "severity": event.severity,
+                    "origin": "ninjaone_alert",
+                },
+            },
+        )
+        _record(
+            connection=connection,
+            ticket=ticket,
+            direction=PSASyncLog.Direction.INBOUND,
+            action="alert.triggered",
+            idempotency_key=key,
+            status=PSASyncLog.Status.SUCCESS,
+            metadata={"series_uid": series, "ticket_id": ticket.ticket_id},
+        )
+    return {
+        "ok": True,
+        "disposition": "alert_created",
+        "ticket_id": ticket.ticket_id,
+    }
+
+
 def apply_inbound_event(connection: PSAConnection, event: PSAWebhookEvent) -> dict:
     """
     Apply a normalized inbound PSA event to ResolveMeQ.
@@ -348,6 +523,9 @@ def apply_inbound_event(connection: PSAConnection, event: PSAWebhookEvent) -> di
     key = event.idempotency_key or f"in:{event.event_type}:{event.external_ticket_id}"
     if _already_synced(connection, key):
         return {"ok": True, "disposition": "duplicate"}
+
+    if event.event_type in {"alert.triggered", "alert.reset"}:
+        return _handle_alert_event(connection, event, key=key)
 
     if not event.external_ticket_id:
         _record(

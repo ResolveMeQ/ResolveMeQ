@@ -43,7 +43,7 @@ class PSAWebhookEvent:
     """Normalized inbound PSA webhook event."""
 
     provider: str
-    event_type: str  # ticket.created|ticket.updated|ticket.note|unknown
+    event_type: str  # ticket.created|ticket.updated|ticket.note|alert.triggered|alert.reset|unknown
     external_ticket_id: str = ""
     status_external_id: str = ""
     status_name: str = ""
@@ -51,6 +51,12 @@ class PSAWebhookEvent:
     note_external_id: str = ""
     summary: str = ""
     idempotency_key: str = ""
+    # RMM CONDITION alerts (NinjaOne activity webhooks)
+    series_uid: str = ""
+    organization_external_id: str = ""
+    device_external_id: str = ""
+    device_name: str = ""
+    severity: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
 
 

@@ -3,6 +3,9 @@
 Uses OAuth2 client-credentials against the Public API, then the /v2/ticketing/*
 endpoints for create/status/notes and /v2/organizations for company mapping.
 
+Inbound CONDITION activity webhooks (TRIGGERED/RESET) create or resolve
+ResolveMeQ tickets keyed by seriesUid (see psa.sync alert handlers).
+
 Credential field mapping on PSAConnection:
 - api_host    → regional API base (default app.ninjaone.com)
 - client_id   → OAuth client_id
@@ -345,6 +348,12 @@ class NinjaOneAdapter(PSAAdapter):
         if not isinstance(payload, dict):
             raise ValueError("NinjaOne webhook payload must be an object")
 
+        # RMM activity webhook (CONDITION TRIGGERED/RESET) — distinct from ticketing.
+        activity_type = str(payload.get("activityType") or "").upper()
+        status_code = str(payload.get("statusCode") or "").upper()
+        if activity_type == "CONDITION" and status_code in {"TRIGGERED", "RESET"}:
+            return self._parse_condition_activity(payload, status_code)
+
         entity = payload.get("data") if isinstance(payload.get("data"), dict) else payload
         action = str(
             payload.get("type")
@@ -402,5 +411,58 @@ class NinjaOneAdapter(PSAAdapter):
             note_external_id=note_id if event_type == "ticket.note" else "",
             summary=str(entity.get("subject") or entity.get("title") or ""),
             idempotency_key=idem[:255],
+            raw=payload,
+        )
+
+    def _parse_condition_activity(self, payload: dict, status_code: str) -> PSAWebhookEvent:
+        series_uid = str(payload.get("seriesUid") or "").strip()
+        device_id = str(payload.get("deviceId") or "").strip()
+        device = payload.get("device") if isinstance(payload.get("device"), dict) else {}
+        organization = (
+            payload.get("organization")
+            if isinstance(payload.get("organization"), dict)
+            else {}
+        )
+        org_id = str(
+            organization.get("id")
+            or device.get("organizationId")
+            or payload.get("organizationId")
+            or ""
+        ).strip()
+        params: dict = {}
+        data = payload.get("data")
+        if isinstance(data, dict):
+            msg = data.get("message")
+            if isinstance(msg, dict) and isinstance(msg.get("params"), dict):
+                params = msg["params"]
+        device_name = str(
+            device.get("displayName")
+            or device.get("systemName")
+            or params.get("nodeDisplayName")
+            or ""
+        ).strip()
+        source_name = str(payload.get("sourceName") or "").strip()
+        message = str(payload.get("message") or "").strip()
+        subject = str(payload.get("subject") or source_name or "NinjaOne condition").strip()
+        summary = f"NinjaOne: {subject}"
+        if device_name:
+            summary = f"{summary} ({device_name})"
+        event_type = "alert.triggered" if status_code == "TRIGGERED" else "alert.reset"
+        activity_id = str(payload.get("id") or "")
+        idem = (
+            f"{self.name}:{event_type}:{series_uid or activity_id}:{activity_id}"
+        )
+        return PSAWebhookEvent(
+            provider=self.name,
+            event_type=event_type,
+            external_ticket_id="",  # alerts are keyed by series_uid, not PSA tickets
+            summary=summary[:200],
+            note_text=message,
+            idempotency_key=idem[:255],
+            series_uid=series_uid,
+            organization_external_id=org_id,
+            device_external_id=device_id,
+            device_name=device_name,
+            severity=str(payload.get("severity") or "").strip(),
             raw=payload,
         )
