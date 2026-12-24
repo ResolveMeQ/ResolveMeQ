@@ -1,31 +1,12 @@
 # ResolveMeQ Django Backend - Production Deployment
 # Compose loads `.env` for ${VAR} substitution AND passes it into containers via env_file.
 # After changing .env or this file: docker compose up -d --force-recreate web celery_worker celery_beat
-# This deploys ONLY the Django application stack (web, celery, db, redis)
+# This deploys ONLY the Django application stack (web, celery, redis).
+# The database is hosted (Supabase); DB_HOST in .env must point at it.
 # Deploy the Agent separately from its own repository
 # Use external network to communicate between projects on same VPS
 
 services:
-  db:
-    image: postgres:15-alpine
-    restart: unless-stopped
-    profiles:
-      - local-db  # Only start when --profile local-db is used (for local development)
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    environment:
-      POSTGRES_DB: ${DB_NAME}
-      POSTGRES_USER: ${DB_USER}
-      POSTGRES_PASSWORD: ${DB_PASSWORD}
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - resolvemeq-backend
-      - resolvemeq-shared  # Shared network for inter-project communication
-
   redis:
     image: redis:7-alpine
     container_name: resolvemeq-redis
@@ -60,8 +41,8 @@ services:
       - DEBUG=${DEBUG:-False}
       - ALLOWED_HOSTS=${ALLOWED_HOSTS}
       - CORS_ALLOWED_ORIGINS=${CORS_ALLOWED_ORIGINS:-}
-      - DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST:-db}:${DB_PORT:-5432}/${DB_NAME}
-      - DB_HOST=${DB_HOST:-db}
+      - DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST:?set DB_HOST in .env to the hosted Postgres}:${DB_PORT:-5432}/${DB_NAME}
+      - DB_HOST=${DB_HOST:?set DB_HOST in .env to the hosted Postgres}
       - DB_PORT=${DB_PORT:-5432}
       - DB_USER=${DB_USER}
       - DB_PASSWORD=${DB_PASSWORD}
@@ -184,8 +165,8 @@ services:
       - media_files:/app/media
     environment:
       - DEBUG=${DEBUG:-False}
-      - DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST:-db}:${DB_PORT:-5432}/${DB_NAME}
-      - DB_HOST=${DB_HOST:-db}
+      - DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST:?set DB_HOST in .env to the hosted Postgres}:${DB_PORT:-5432}/${DB_NAME}
+      - DB_HOST=${DB_HOST:?set DB_HOST in .env to the hosted Postgres}
       - DB_PORT=${DB_PORT:-5432}
       - DB_USER=${DB_USER}
       - DB_PASSWORD=${DB_PASSWORD}
@@ -273,8 +254,8 @@ services:
     command: ["/app/venv/bin/celery", "-A", "resolvemeq", "beat", "-l", "info"]
     environment:
       - DEBUG=${DEBUG:-False}
-      - DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST:-db}:${DB_PORT:-5432}/${DB_NAME}
-      - DB_HOST=${DB_HOST:-db}
+      - DATABASE_URL=postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST:?set DB_HOST in .env to the hosted Postgres}:${DB_PORT:-5432}/${DB_NAME}
+      - DB_HOST=${DB_HOST:?set DB_HOST in .env to the hosted Postgres}
       - DB_PORT=${DB_PORT:-5432}
       - DB_USER=${DB_USER}
       - DB_PASSWORD=${DB_PASSWORD}
@@ -329,8 +310,6 @@ networks:
     external: true  # Created externally, shared with agent project
 
 volumes:
-  postgres_data:
-    name: resolvemeq_postgres_data
   redis_data:
     name: resolvemeq_redis_data
   media_files:
