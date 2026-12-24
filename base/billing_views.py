@@ -163,7 +163,7 @@ class CurrentSubscriptionView(GenericAPIView):
                 from datetime import timedelta
                 sub.plan = trial_plan
                 sub.status = Subscription.Status.TRIAL
-                sub.trial_ends_at = timezone.now() + timedelta(days=14)
+                sub.trial_ends_at = timezone.now() + timedelta(days=django_settings.TRIAL_DAYS)
                 sub.save(update_fields=['plan', 'status', 'trial_ends_at', 'updated_at'])
                 from base.billing.subscription_notifications import maybe_notify_trial_started
 
@@ -207,7 +207,7 @@ class CurrentSubscriptionView(GenericAPIView):
                 from datetime import timedelta
                 sub.plan = trial_plan
                 sub.status = Subscription.Status.TRIAL
-                sub.trial_ends_at = timezone.now() + timedelta(days=14)
+                sub.trial_ends_at = timezone.now() + timedelta(days=django_settings.TRIAL_DAYS)
                 sub.save(update_fields=['plan', 'status', 'trial_ends_at', 'updated_at'])
                 from base.billing.subscription_notifications import maybe_notify_trial_started
 

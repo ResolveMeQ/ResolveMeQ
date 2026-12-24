@@ -2,6 +2,7 @@ from django.contrib.auth import get_user_model
 from datetime import timedelta
 
 from django.db.models.signals import post_save, post_delete
+from django.conf import settings
 from django.dispatch import receiver
 from django.utils import timezone
 
@@ -44,7 +45,7 @@ def create_trial_subscription(sender, instance, created, **kwargs):
                 user=instance,
                 plan=trial_plan,
                 status=Subscription.Status.TRIAL,
-                trial_ends_at=timezone.now() + timedelta(days=14),
+                trial_ends_at=timezone.now() + timedelta(days=settings.TRIAL_DAYS),
             )
             sub = (
                 Subscription.objects.select_related("user", "plan")

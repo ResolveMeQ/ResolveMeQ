@@ -431,7 +431,11 @@ DEFAULT_AGENT_OPERATIONS_PER_MONTH = int((os.getenv('DEFAULT_AGENT_OPERATIONS_PE
 AGENT_OPS_TRIAL_EXPIRED = int((os.getenv('AGENT_OPS_TRIAL_EXPIRED', '0') or '0').strip())
 
 # Billing / payment gateway (see base.billing.gateways.factory)
+# 'none' turns online checkout off: plans stay visible, customers use the support form,
+# and staff grant access from the admin "Grant subscription" tool.
 BILLING_GATEWAY = os.getenv('BILLING_GATEWAY', 'dodo').strip().lower()
+# Length of the free trial given to new accounts.
+TRIAL_DAYS = max(1, int(os.getenv('TRIAL_DAYS', '14') or 14))
 DODO_PAYMENTS_API_KEY = os.getenv('DODO_PAYMENTS_API_KEY', '').strip()
 # Signing secret from Dodo dashboard (Settings → Webhooks); required for POST /api/billing/webhooks/dodo/
 DODO_PAYMENTS_WEBHOOK_KEY = os.getenv('DODO_PAYMENTS_WEBHOOK_KEY', '').strip()
