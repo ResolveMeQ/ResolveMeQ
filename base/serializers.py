@@ -647,6 +647,7 @@ class SubscriptionSerializer(serializers.ModelSerializer):
     billing_interval = serializers.SerializerMethodField()
     over_limit = serializers.SerializerMethodField()
     over_limit_reasons = serializers.SerializerMethodField()
+    checkout_enabled = serializers.SerializerMethodField()
 
     class Meta:
         from base.models import Subscription
@@ -656,13 +657,18 @@ class SubscriptionSerializer(serializers.ModelSerializer):
             'current_period_start', 'current_period_end', 'trial_ends_at',
             'billing_interval',
             'gateway', 'gateway_customer_id', 'gateway_subscription_id',
-            'over_limit', 'over_limit_reasons',
+            'over_limit', 'over_limit_reasons', 'checkout_enabled',
             'created_at', 'updated_at',
         ]
         read_only_fields = [
             'id', 'created_at', 'updated_at',
             'gateway', 'gateway_customer_id', 'gateway_subscription_id',
         ]
+
+    def get_checkout_enabled(self, obj):
+        from base.billing.gateways.factory import checkout_enabled
+
+        return checkout_enabled()
 
     def get_billing_interval(self, obj):
         from base.billing.entitlements import infer_billing_interval_from_subscription_period

@@ -223,6 +223,86 @@ class BillingGatewayFactoryTests(TestCase):
         with self.assertRaises(BillingConfigurationError):
             get_billing_gateway()
 
+    @override_settings(BILLING_GATEWAY='none')
+    def test_none_gateway_disables_checkout(self):
+        from base.billing.gateways.factory import checkout_enabled
+
+        self.assertFalse(checkout_enabled())
+        with self.assertRaises(BillingConfigurationError):
+            get_billing_gateway()
+
+    @override_settings(BILLING_GATEWAY='dodo')
+    def test_dodo_gateway_keeps_checkout_enabled(self):
+        from base.billing.gateways.factory import checkout_enabled
+
+        self.assertTrue(checkout_enabled())
+
+
+@override_settings(BILLING_GATEWAY='none')
+class NoGatewayBillingTests(APITestCase):
+    def setUp(self):
+        self.user = User.objects.create_user(
+            email='nogw@test.com', username='nogw', password='test-pass-123',
+        )
+        self.client.force_authenticate(self.user)
+
+    def test_subscription_reports_checkout_disabled(self):
+        res = self.client.get('/api/billing/subscription/')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertIs(res.data['checkout_enabled'], False)
+
+    def test_checkout_returns_friendly_503(self):
+        plan = Plan.objects.create(name='Starter X', slug='starter-x', price_monthly=19, price_yearly=190)
+        res = self.client.post('/api/billing/checkout/', {'plan': str(plan.id), 'billing_interval': 'monthly'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertIn('Contact support', res.data['detail'])
+
+
+class ExtendTrialsCommandTests(TestCase):
+    def _sub(self, email, ends_in_days, gateway_id=''):
+        user = User.objects.create_user(email=email, username=email.split('@')[0], password='x-pass-123')
+        sub, _ = Subscription.objects.get_or_create(user=user)
+        sub.status = Subscription.Status.TRIAL
+        sub.trial_ends_at = timezone.now() + timedelta(days=ends_in_days)
+        sub.gateway_subscription_id = gateway_id
+        sub.save()
+        return sub
+
+    def _run(self, *args):
+        from io import StringIO
+        from django.core.management import call_command
+
+        out = StringIO()
+        call_command('extend_trials', *args, stdout=out)
+        return out.getvalue()
+
+    def test_extends_expired_and_short_trials_but_never_shortens(self):
+        expired = self._sub('expired@test.com', -10)
+        long_one = self._sub('long@test.com', 90)
+        paid = self._sub('paid@test.com', -10, gateway_id='sub_123')
+        self._run('--days', '30')
+        for s in (expired, long_one, paid):
+            s.refresh_from_db()
+        self.assertGreater(expired.trial_ends_at, timezone.now() + timedelta(days=29))
+        self.assertGreater(long_one.trial_ends_at, timezone.now() + timedelta(days=89))
+        self.assertLess(paid.trial_ends_at, timezone.now())
+
+    def test_dry_run_saves_nothing(self):
+        sub = self._sub('dry@test.com', -5)
+        before = sub.trial_ends_at
+        out = self._run('--days', '30', '--dry-run')
+        sub.refresh_from_db()
+        self.assertEqual(sub.trial_ends_at, before)
+        self.assertIn('Would extend 1', out)
+
+    @override_settings(TRIAL_DAYS=30)
+    def test_new_user_trial_uses_trial_days(self):
+        Plan.objects.get_or_create(slug='trial', defaults={'name': 'Trial', 'is_trial': True, 'price_monthly': 0, 'price_yearly': 0})
+        with self.captureOnCommitCallbacks(execute=True):
+            user = User.objects.create_user(email='newtrial@test.com', username='newtrial', password='x-pass-123')
+        sub = Subscription.objects.get(user=user)
+        self.assertGreater(sub.trial_ends_at, timezone.now() + timedelta(days=29))
+
 
 @override_settings(DEFAULT_AGENT_OPERATIONS_PER_MONTH=10)
 class AgentUsageQuotaTests(TestCase):
