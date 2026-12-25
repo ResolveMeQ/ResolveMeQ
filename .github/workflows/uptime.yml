@@ -1,0 +1,36 @@
+name: Uptime check
+
+# Runs outside the VPS, so it still alerts when the whole server is down.
+# A failed run emails whoever last edited this file (GitHub's notification for
+# scheduled workflows). GitHub may delay scheduled runs by a few minutes.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check public endpoints
+        run: |
+          failed=0
+          check() {
+            name="$1"; url="$2"
+            for attempt in 1 2 3; do
+              code=$(curl -s -o /dev/null -m 20 -w '%{http_code}' "$url" || echo 000)
+              [ "$code" = "200" ] && { echo "OK    $name ($url)"; return 0; }
+              sleep 10
+            done
+            echo "::error title=$name is down::$url returned $code after 3 tries"
+            failed=1
+          }
+          check "API"       https://api.resolvemeq.net/health/
+          check "Agent"     https://agent.resolvemeq.net/health
+          check "Web app"   https://app.resolvemeq.net/
+          check "Marketing" https://resolvemeq.net/
+          exit $failed
